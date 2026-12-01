@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI API 검증 도구</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1c2330;
+    --border: #2a3342;
+    --text: #e6edf3;
+    --muted: #8b98a9;
+    --accent: #6c8cff;
+    --accent-soft: rgba(108, 140, 255, 0.14);
+    --ok: #38d39f;
+    --fail: #ff6b6b;
+    --warn: #f0b429;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1100px 500px at 15% -10%, rgba(108,140,255,0.16), transparent 60%),
+      radial-gradient(900px 400px at 90% 0%, rgba(56,211,159,0.10), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Pretendard", "Malgun Gothic", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    min-height: 100vh;
+  }
+  .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+  header { padding: 32px 0 18px; border-bottom: 1px solid var(--border); background: rgba(13,17,23,0.55); backdrop-filter: blur(6px); }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: -0.01em; }
+  .sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: 1px solid var(--border); background: var(--panel);
+    border-radius: 999px; padding: 6px 13px; font-size: 12px; color: var(--muted);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(56,211,159,0.7); }
+  .dot.fail { background: var(--fail); }
+  nav.tabs { display: flex; gap: 8px; padding: 18px 0 0; flex-wrap: wrap; }
+  .tab-btn {
+    appearance: none; border: 1px solid transparent; background: transparent;
+    color: var(--muted); font: inherit; font-weight: 600; font-size: 13.5px;
+    padding: 9px 16px; border-radius: 10px; cursor: pointer; transition: 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .tab-btn.active { color: var(--text); background: var(--accent-soft); border-color: rgba(108,140,255,0.35); }
+  main { padding: 22px 0 64px; }
+  section[hidden] { display: none; }
+  .card {
+    background: linear-gradient(180deg, var(--panel) 0%, rgba(22,27,34,0.75) 100%);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 20px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: 15px; margin: 0 0 14px; letter-spacing: 0.01em; }
+  .card h2 .hint { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  label.field { display: block; }
+  label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  input, select, textarea {
+    width: 100%; background: #0b1017; color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 9px 11px; font: inherit; font-size: 13.5px;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(108,140,255,0.15);
+  }
+  textarea { resize: vertical; min-height: 96px; font-family: inherit; }
+  input::placeholder, textarea::placeholder { color: #5d6a7c; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .form-foot { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 14px; flex-wrap: wrap; }
+  .check { display: inline-flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .check input { width: 15px; height: 15px; accent-color: var(--accent); }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: var(--panel-2);
+    color: var(--text); font: inherit; font-weight: 600; font-size: 13px;
+    padding: 9px 16px; border-radius: 9px; cursor: pointer; transition: 0.15s;
+  }
+  .btn:hover:not(:disabled) { border-color: #3d4b60; background: #212a38; }
+  .btn:disabled { opacity: 0.55; cursor: progress; }
+  .btn.primary { background: linear-gradient(180deg, #7b97ff, #5c7bf0); border-color: #6d8bfa; color: #fff; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  .btn.tiny { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+  .btn.danger { color: #ffb4b4; border-color: rgba(255,107,107,0.35); background: rgba(255,107,107,0.08); }
+  .btn.danger:hover:not(:disabled) { background: rgba(255,107,107,0.16); }
+  .link {
+    appearance: none; background: none; border: none; padding: 0;
+    color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead th {
+    text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted);
+    text-transform: none; letter-spacing: 0.02em;
+    border-bottom: 1px solid var(--border); padding: 0 10px 9px; white-space: nowrap;
+  }
+  tbody td { border-bottom: 1px solid rgba(42,51,66,0.6); padding: 11px 10px; vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: rgba(255,255,255,0.02); }
+  tbody tr.failed { background: rgba(255,107,107,0.04); }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .mono { font-family: "Cascadia Code", "Consolas", ui-monospace, monospace; font-size: 12.5px; word-break: break-all; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  th.num { text-align: right; }
+  .tag {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
+    background: rgba(108,140,255,0.12); color: #a9bcff; border: 1px solid rgba(108,140,255,0.25);
+    white-space: nowrap;
+  }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  }
+  .badge.ok { background: rgba(56,211,159,0.12); color: var(--ok); border: 1px solid rgba(56,211,159,0.3); }
+  .badge.fail { background: rgba(255,107,107,0.12); color: var(--fail); border: 1px solid rgba(255,107,107,0.3); }
+  .badge.idle { background: rgba(139,152,169,0.1); color: var(--muted); border: 1px solid var(--border); }
+  .badge.busy { background: rgba(240,180,41,0.12); color: var(--warn); border: 1px solid rgba(240,180,41,0.3); }
+  .status { margin-top: 6px; font-size: 11.5px; color: var(--muted); max-width: 340px; }
+  .status.ok { color: var(--ok); }
+  .status.fail { color: var(--fail); }
+  .empty { text-align: center; color: var(--muted); padding: 26px 10px !important; font-size: 13px; }
+  .actions { white-space: nowrap; display: flex; gap: 6px; }
+  .output {
+    min-height: 130px; max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    background: #0b1017; border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px; font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 12.5px; line-height: 1.65; margin: 0;
+  }
+  .output:empty::before { content: "실행하면 모델 응답이 여기에 표시됩니다."; color: #5d6a7c; }
+  .output.streaming::after { content: "▌"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
+  .stat { background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .stat .k { font-size: 11.5px; color: var(--muted); }
+  .stat .v { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .stat .v small { font-size: 11.5px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .meta-line { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .error-box {
+    margin-top: 12px; border: 1px solid rgba(255,107,107,0.35); background: rgba(255,107,107,0.08);
+    color: #ffc2c2; border-radius: 10px; padding: 11px 13px; font-size: 13px; white-space: pre-wrap; word-break: break-word;
+  }
+  .error-box[hidden] { display: none; }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
+    background: #222c3c; border: 1px solid var(--border); color: var(--text);
+    padding: 11px 18px; border-radius: 10px; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+    opacity: 0; pointer-events: none; transition: 0.2s; z-index: 50; max-width: calc(100% - 40px);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.error { border-color: rgba(255,107,107,0.5); color: #ffc2c2; }
+  footer { color: #5d6a7c; font-size: 12px; padding: 0 0 38px; }
+  @media (max-width: 620px) {
+    .wrap { width: calc(100% - 24px); }
+    .actions { flex-direction: column; align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div>
+      <h1>AI API 검증 도구</h1>
+      <p class="sub">키를 한 번 등록하고 · 여러 제공자를 같은 화면에서 검증 · 모든 호출의 비용과 속도를 기록</p>
+    </div>
+    <span class="pill"><span class="dot" id="stateDot"></span><span id="stateText">서버 확인 중…</span></span>
+  </div>
+</header>
+
+<nav class="wrap tabs" role="tablist">
+  <button class="tab-btn active" data-tab="keys" role="tab">① 키 관리</button>
+  <button class="tab-btn" data-tab="test" role="tab">② 호출 테스트</button>
+  <button class="tab-btn" data-tab="history" role="tab">③ 호출 이력</button>
+</nav>
+
+<main class="wrap">
+  <!-- ===================== 키 관리 ===================== -->
+  <section id="tab-keys" role="tabpanel">
+    <div class="card">
+      <h2>새 API 키 등록 <span class="hint">키는 암호화되어 로컬 DB에 저장됩니다.</span></h2>
+      <form id="keyForm" autocomplete="off">
+        <div class="grid">
+          <label class="field"><span>라벨</span>
+            <input id="keyLabel" placeholder="예: 내 OpenAI 프로덕션 키" maxlength="100" required>
+          </label>
+          <label class="field"><span>제공자</span>
+            <select id="keyProvider">
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="gemini">Gemini</option>
+              <option value="custom">OpenAI 호환 (커스텀)</option>
+            </select>
+          </label>
+          <label class="field"><span>API 키</span>
+            <input id="keyRaw" type="password" placeholder="sk-..." required minlength="8">
+          </label>
+        </div>
+        <div class="grid" id="baseUrlRow" style="display:none; margin-top:12px;">
+          <label class="field"><span>Base URL</span>
+            <input id="keyBaseUrl" placeholder="https://openrouter.ai/api/v1">
+          </label>
+        </div>
+        <div class="form-foot">
+          <label class="check"><input id="keyDefault" type="checkbox"> 기본 키로 지정</label>
+          <button class="btn primary" type="submit">키 등록</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>등록된 키 <span class="hint">검증 버튼으로 키 유효성과 모델 접근 권한을 확인합니다.</span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>라벨</th><th>제공자</th><th>키</th><th>기본</th><th>등록일</th><th>동작</th>
+            </tr>
+          </thead>
+          <tbody id="keysBody">
+            <tr><td colspan="6" class="empty">불러오는 중…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 호출 테스트 ===================== -->
+  <section id="tab-test" role="tabpanel" hidden>
+    <div class="card">
+      <h2>호출 테스트 <span class="hint">선택한 키로 실제 요청을 보내 토큰·비용·지연을 측정합니다.</span></h2>
+      <form id="testForm" autocomplete="off">
+        <div class="grid">
+          <label class="field"><span>API 키</span>
+            <select id="testKeySelect"><option value="">등록된 키 없음</option></select>
+          </label>
+          <label class="field"><span>모델</span>
+            <input id="testModel" list="modelList" placeholder="모델명">
+            <datalist id="modelList"></datalist>
+          </label>
+          <label class="field"><span>최대 출력 토큰</span>
+            <input id="testMaxTokens" type="number" min="16" max="8192" step="16" value="512">
+          </label>
+        </div>
+        <label class="field" style="margin-top:12px;"><span>프롬프트</span>
+          <textarea id="testPrompt" placeholder="예: 한 문장으로 자기소개 해줘." required>한 문장으로 자기소개 해줘.</textarea>
+        </label>
+        <div class="form-foot">
+          <label class="check"><input id="testStream" type="checkbox"> 스트리밍(SSE)으로 받기</label>
+          <button class="btn primary" id="runBtn" type="submit">실행</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>응답</h2>
+      <pre class="output" id="output"></pre>
+      <div class="error-box" id="testError" hidden></div>
+      <div class="stats">
+        <div class="stat"><div class="k">지연 시간</div><div class="v" id="statLatency">–</div></div>
+        <div class="stat"><div class="k">입력 토큰</div><div class="v" id="statIn">–</div></div>
+        <div class="stat"><div class="k">출력 토큰</div><div class="v" id="statOut">–</div></div>
+        <div class="stat"><div class="k">추정 비용</div><div class="v" id="statCost">–</div></div>
+      </div>
+      <div class="meta-line" id="testMeta"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 호출 이력 ===================== -->
+  <section id="tab-history" role="tabpanel" hidden>
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+        <h2 style="margin:0;">호출 이력 <span class="hint">최근 100건</span></h2>
+        <button class="btn tiny" id="refreshHistory" type="button">새로고침</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>시각</th><th>키 / 제공자</th><th>모델</th><th class="num">입력</th><th class="num">출력</th>
+              <th class="num">비용</th><th class="num">지연</th><th>결과</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody">
+            <tr><td colspan="8" class="empty">불러오는 중…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  키는 Fernet 으로 암호화되어 <span class="mono">verifier.db</span> 에 저장됩니다. SECRET_KEY 를 잃으면 저장된 키를 복호화할 수 없습니다.
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var providerLabels = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", custom: "OpenAI 호환 (커스텀)" };
+  var modelCatalog = {};
+  var keys = [];
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function fmtNum(n) {
+    return Number(n || 0).toLocaleString("ko-KR");
+  }
+
+  function fmtCost(usd, priced) {
+    if (usd === null || usd === undefined) return "–";
+    if (usd === 0) return priced === false ? "단가 없음" : "$0";
+    return usd < 0.01 ? "$" + usd.toFixed(6) : "$" + usd.toFixed(4);
+  }
+
+  function fmtLatency(ms) {
+    if (ms === null || ms === undefined) return "–";
+    return Number(ms) >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return "–";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function toast(message, isError) {
+    var el = $("toast");
+    el.textContent = message;
+    el.className = "toast show" + (isError ? " error" : "");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(function () { el.className = "toast"; }, 3200);
+  }
+
+  async function readError(res) {
+    var detail = res.statusText || ("HTTP " + res.status);
+    try {
+      var data = await res.json();
+      if (typeof data.detail === "string") detail = data.detail;
+      else if (Array.isArray(data.detail)) detail = data.detail.map(function (d) { return d.msg || JSON.stringify(d); }).join("\n");
+      else if (data.detail) detail = JSON.stringify(data.detail);
+    } catch (err) { /* 본문이 JSON 이 아닐 수 있다 */ }
+    return detail;
+  }
+
+  async function api(path, options) {
+    var res = await fetch(path, options);
+    if (!res.ok) throw new Error(await readError(res));
+    return res.json();
+  }
+
+  function setServerState(ok, text) {
+    $("stateDot").className = "dot " + (ok ? "ok" : "fail");
+    $("stateText").textContent = text;
+  }
+
+  /* ---------------- 탭 ---------------- */
+  function showTab(name) {
+    document.querySelectorAll(".tab-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.tab === name);
+    });
+    document.querySelectorAll("main > section").forEach(function (section) {
+      section.hidden = section.id !== "tab-" + name;
+    });
+    if (name === "history") loadHistory();
+  }
+
+  document.querySelectorAll(".tab-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () { showTab(btn.dataset.tab); });
+  });
+
+  /* ---------------- 키 관리 ---------------- */
+  function renderKeys() {
+    var body = $("keysBody");
+    if (!keys.length) {
+      body.innerHTML = '<tr><td colspan="6" class="empty">등록된 키가 없습니다. 위에서 첫 키를 등록하세요.</td></tr>';
+      return;
+    }
+    body.innerHTML = keys.map(function (k) {
+      var defaultCell = k.is_default
+        ? '<span class="badge ok">기본</span>'
+        : '<button class="link" data-action="default">기본 지정</button>';
+      var baseUrl = k.base_url ? '<div class="muted small">' + esc(k.base_url) + "</div>" : "";
+      return (
+        '<tr data-id="' + k.id + '">' +
+          "<td><strong>" + esc(k.label) + '</strong><div class="status" data-status></div></td>' +
+          '<td><span class="tag">' + esc(k.provider_label || providerLabels[k.provider] || k.provider) + "</span>" + baseUrl + "</td>" +
+          '<td class="mono">' + esc(k.masked_key) + "</td>" +
+          "<td>" + defaultCell + "</td>" +
+          '<td class="muted small">' + esc(fmtDate(k.created_at)) + "</td>" +
+          '<td class="actions">' +
+            '<button class="btn tiny" data-action="verify" type="button">검증</button>' +
+            '<button class="btn tiny danger" data-action="delete" type="button">삭제</button>' +
+          "</td>" +
+        "</tr>"
+      );
+    }).join("");
+  }
+
+  function renderKeySelect() {
+    var sel = $("testKeySelect");
+    var previous = sel.value;
+    if (!keys.length) {
+      sel.innerHTML = '<option value="">등록된 키 없음</option>';
+      applyModelsForProvider();
+      return;
+    }
+    sel.innerHTML = keys.map(function (k) {
+      return '<option value="' + k.id + '" data-provider="' + esc(k.provider) + '">' +
+        esc(k.label) + " · " + esc(providerLabels[k.provider] || k.provider) +
+        (k.is_default ? " (기본)" : "") + "</option>";
+    }).join("");
+    var keep = keys.some(function (k) { return String(k.id) === previous; }) ? previous : null;
+    var preferred = keys.filter(function (k) { return k.is_default; })[0] || keys[0];
+    sel.value = keep || String(preferred.id);
+    applyModelsForProvider();
+  }
+
+  async function loadKeys() {
+    keys = await api("/keys");
+    renderKeys();
+    renderKeySelect();
+  }
+
+  function applyModelsForProvider() {
+    var sel = $("testKeySelect");
+    var option = sel.options[sel.selectedIndex];
+    var provider = option ? option.dataset.provider : "";
+    var models = modelCatalog[provider] || [];
+    $("modelList").innerHTML = models.map(function (m) {
+      return '<option value="' + esc(m) + '"></option>';
+    }).join("");
+    var input = $("testModel");
+    input.placeholder = provider === "custom"
+      ? "모델명 직접 입력 (예: openrouter/auto)"
+      : (models[0] || "모델명");
+    if (!input.value.trim() && models.length) input.value = models[0];
+  }
+
+  $("keyProvider").addEventListener("change", function () {
+    var custom = this.value === "custom";
+    $("baseUrlRow").style.display = custom ? "grid" : "none";
+    if (custom) $("keyBaseUrl").focus();
+  });
+
+  $("keyForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var provider = $("keyProvider").value;
+    var payload = {
+      label: $("keyLabel").value.trim(),
+      provider: provider,
+      api_key: $("keyRaw").value.trim(),
+      is_default: $("keyDefault").checked
+    };
+    var baseUrl = $("keyBaseUrl").value.trim();
+    if (baseUrl) payload.base_url = baseUrl;
+    if (provider === "custom" && !baseUrl) { toast("커스텀 제공자는 Base URL 이 필요합니다.", true); return; }
+    var submitBtn = this.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      await api("/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      this.reset();
+      $("baseUrlRow").style.display = "none";
+      toast("키를 등록했습니다.");
+      await loadKeys();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $("keysBody").addEventListener("click", async function (event) {
+    var btn = event.target.closest("button[data-action]");
+    if (!btn) return;
+    var row = btn.closest("tr");
+    if (!row || !row.dataset.id) return;
+    var id = Number(row.dataset.id);
+    var status = row.querySelector("[data-status]");
+    var action = btn.dataset.action;
+
+    if (action === "verify") {
+      btn.disabled = true;
+      if (status) { status.className = "status"; status.textContent = "검증 중…"; }
+      try {
+        var result = await api("/keys/" + id + "/verify", { method: "POST" });
+        if (status) {
+          status.className = "status " + (result.valid ? "ok" : "fail");
+          status.textContent = (result.valid ? "✓ " : "✕ ") + result.message;
+        }
+        toast(result.valid ? "키가 유효합니다." : "키 검증 실패: " + result.message, !result.valid);
+      } catch (err) {
+        if (status) { status.className = "status fail"; status.textContent = "✕ " + err.message; }
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (action === "default") {
+      try {
+        await api("/keys/" + id, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_default: true })
+        });
+        toast("기본 키로 지정했습니다.");
+        await loadKeys();
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+
+    if (action === "delete") {
+      if (!window.confirm("이 키를 삭제할까요? 저장된 암호문이 함께 삭제됩니다.")) return;
+      try {
+        await api("/keys/" + id, { method: "DELETE" });
+        toast("키를 삭제했습니다.");
+        await loadKeys();
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+
+  $("testKeySelect").addEventListener("change", applyModelsForProvider);
+
+  /* ---------------- 호출 테스트 ---------------- */
+  function setStats(latency, inputTokens, outputTokens, cost, priced) {
+    $("statLatency").textContent = fmtLatency(latency);
+    $("statIn").textContent = inputTokens == null ? "–" : fmtNum(inputTokens);
+    $("statOut").textContent = outputTokens == null ? "–" : fmtNum(outputTokens);
+    $("statCost").textContent = fmtCost(cost, priced);
+  }
+
+  function showError(message) {
+    var box = $("testError");
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function clearError() {
+    var box = $("testError");
+    box.hidden = true;
+    box.textContent = "";
+  }
+
+  async function runStream(payload) {
+    var res = await fetch("/test/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(await readError(res));
+    if (!res.body) throw new Error("이 브라우저에서는 스트리밍을 지원하지 않습니다.");
+
+    var output = $("output");
+    output.classList.add("streaming");
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder();
+    var buffer = "";
+
+    try {
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        var index;
+        while ((index = buffer.indexOf("\n\n")) !== -1) {
+          var raw = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          var lines = raw.split("\n");
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            if (line.indexOf("data:") !== 0) continue;
+            var body = line.slice(5).trim();
+            if (!body) continue;
+            var event = JSON.parse(body);
+            if (event.error) throw new Error(event.error);
+            if (event.token) {
+              output.textContent += event.token;
+              output.scrollTop = output.scrollHeight;
+            }
+            if (event.done) {
+              setStats(event.latency_ms, null, null, null);
+              $("testMeta").textContent = payload.model + " · 스트리밍 · " + fmtNum(event.chars) + "자 " +
+                "(스트리밍 응답은 토큰 사용량이 제공되지 않아 비용이 집계되지 않습니다)";
+            }
+          }
+        }
+      }
+    } finally {
+      output.classList.remove("streaming");
+      reader.cancel().catch(function () {});
+    }
+  }
+
+  $("testForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    clearError();
+    var keyId = Number($("testKeySelect").value);
+    if (!keyId) { toast("먼저 API 키를 등록하세요.", true); showTab("keys"); return; }
+    var prompt = $("testPrompt").value;
+    var model = $("testModel").value.trim();
+    if (!prompt.trim() || !model) { toast("모델과 프롬프트를 입력하세요.", true); return; }
+
+    var payload = {
+      key_id: keyId,
+      prompt: prompt,
+      model: model,
+      max_tokens: Number($("testMaxTokens").value) || 512
+    };
+    var stream = $("testStream").checked;
+    var runBtn = $("runBtn");
+    var output = $("output");
+
+    runBtn.disabled = true;
+    runBtn.textContent = "실행 중…";
+    output.textContent = "";
+    $("testMeta").textContent = "";
+    setStats(null, null, null, null);
+
+    try {
+      if (stream) {
+        await runStream(payload);
+      } else {
+        var data = await api("/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        output.textContent = data.text || "(빈 응답)";
+        setStats(data.latency_ms, data.usage.prompt_tokens, data.usage.completion_tokens, data.cost_usd, data.priced);
+        $("testMeta").textContent = data.label + " · " + (providerLabels[data.provider] || data.provider) +
+          " · " + data.usage.model;
+        output.scrollTop = 0;
+      }
+    } catch (err) {
+      showError(err.message);
+      toast("호출에 실패했습니다.", true);
+    } finally {
+      runBtn.disabled = false;
+      runBtn.textContent = "실행";
+      loadHistory();
+    }
+  });
+
+  /* ---------------- 이력 ---------------- */
+  function renderHistory(rows) {
+    var body = $("historyBody");
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="8" class="empty">아직 호출 이력이 없습니다.</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(function (r) {
+      var result = r.success
+        ? '<span class="badge ok">성공</span>'
+        : '<span class="badge fail" title="' + esc(r.error || "") + '">실패</span>';
+      return (
+        '<tr class="' + (r.success ? "" : "failed") + '">' +
+          '<td class="muted small">' + esc(fmtDate(r.created_at)) + "</td>" +
+          "<td>" + esc(r.key_label || "–") + '<div class="muted small">' + esc(providerLabels[r.provider] || r.provider) + "</div></td>" +
+          '<td class="mono small">' + esc(r.model) + "</td>" +
+          '<td class="num">' + (r.success ? fmtNum(r.prompt_tokens) : "–") + "</td>" +
+          '<td class="num">' + (r.success ? fmtNum(r.completion_tokens) : "–") + "</td>" +
+          '<td class="num">' + fmtCost(r.success ? r.cost_usd : 0, r.cost_usd > 0 || !r.success ? true : false) + "</td>" +
+          '<td class="num">' + fmtLatency(r.latency_ms) + "</td>" +
+          "<td>" + result + "</td>" +
+        "</tr>"
+      );
+    }).join("");
+  }
+
+  async function loadHistory() {
+    try {
+      var rows = await api("/history?limit=100");
+      renderHistory(rows);
+    } catch (err) {
+      $("historyBody").innerHTML = '<tr><td colspan="8" class="empty">이력을 불러오지 못했습니다: ' + esc(err.message) + "</td></tr>";
+    }
+  }
+
+  $("refreshHistory").addEventListener("click", loadHistory);
+
+  /* ---------------- 초기화 ---------------- */
+  (async function init() {
+    try {
+      var meta = await api("/meta");
+      modelCatalog = meta.models || {};
+      setServerState(true, "연결됨");
+      await loadKeys();
+      applyModelsForProvider();
+      await loadHistory();
+    } catch (err) {
+      setServerState(false, "서버 오류");
+      toast("초기화 실패: " + err.message, true);
+    }
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+# AI API 검증 도구
+
+등록해 둔 API 키를 다시 입력하지 않고, OpenAI / Anthropic / Gemini / OpenAI 호환(커스텀 base_url)
+제공자를 같은 UI에서 **키 검증 · 실제 호출 · 비용/속도 측정 · 이력 확인** 하는 도구입니다.
+
+## 구성
+
+```
+main.py                 FastAPI 앱 + 엔드포인트
+database.py             SQLite 엔진 / 세션
+models.py               ApiKey, CallLog
+crypto.py               Fernet 양방향 암호화 + 마스킹
+pricing.py              제공자·모델 단가 + 비용 계산
+providers/              BaseProvider + OpenAI / Anthropic / Gemini / 커스텀
+static/index.html       UI (키 관리 · 테스트 · 이력)
+verifier.db             실행 시 자동 생성 (SQLite)
+```
+
+## 실행
+
+```bash
+py -3.14 -m venv .venv
+./.venv/Scripts/python -m pip install -r requirements.txt
+./.venv/Scripts/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+브라우저에서 http://127.0.0.1:8000 접속.
+
+## SECRET_KEY
+
+키는 Fernet 으로 암호화되어 `verifier.db` 에 저장됩니다. 마스터 키는 `SECRET_KEY`
+환경변수에서 HKDF 로 유도합니다.
+
+```bash
+export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+```
+
+`SECRET_KEY` 가 없으면 로컬 `.secret_key` 파일을 1회 자동 생성해 사용합니다(개발용).
+**SECRET_KEY 를 잃으면 저장된 키를 복호화할 수 없습니다.** 운영 환경에서는 시크릿 매니저에 보관하세요.
+
+## API 요약
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/meta` | 제공자 라벨·모델 카탈로그·기본 base_url |
+| GET | `/keys` | 등록 키 목록(마스킹) |
+| POST | `/keys` | 키 등록 (label, provider, api_key, base_url, is_default) |
+| PATCH | `/keys/{id}` | 라벨·base_url·기본키 수정 |
+| DELETE | `/keys/{id}` | 키 삭제 |
+| POST | `/keys/{id}/verify` | 키 유효성 검증 |
+| POST | `/test` | 호출 테스트(토큰·비용·지연·이력 저장) |
+| POST | `/test/stream` | SSE 스트리밍 호출 |
+| GET | `/history?limit=50` | 호출 이력 |
+
+스트리밍 호출은 제공자 응답에 토큰 사용량이 없어 이력에 토큰/비용이 0으로 기록됩니다.

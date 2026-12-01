@@ -1,0 +1,496 @@
+요청하신 **① 커스텀 API 키 추가·관리**와 **② 프로그램 고도화**를 반영해, 기존 단일 키·단일 제공자 구조를 **다중 제공자 + 키 저장소 + 호출 이력 영속화 + 스트리밍** 구조로 확장하겠습니다. 핵심은 "키를 매번 입력하는 도구"에서 **"키를 등록·관리하고 재사용하는 검증 플랫폼"** 으로 진화시키는 것입니다.
+
+---
+
+## 🧭 고도화 로드맵
+
+| 구분 | 기존 | 고도화 후 |
+| :--- | :--- | :--- |
+| **키 관리** | 매 요청마다 직접 입력 | **키 저장소**(CRUD) + 라벨·제공자·base_url 등록 |
+| **제공자** | OpenAI만 | **OpenAI / Anthropic / Gemini / OpenAI 호환 커스텀** |
+| **보안** | 평문 전송 | **Fernet 암호화 저장** + 응답 시 마스킹 |
+| **비용 계산** | 프론트 하드코딩 | **백엔드 단가 테이블** + 제공자별 정규화 |
+| **응답 방식** | 일괄 응답 | **SSE 스트리밍** 선택 지원 |
+| **이력** | 새로고침 시 소실 | **SQLite 영속화** + 조회 API |
+| **검증** | 키 유효성만 | **모델 접근 권한 + 실제 호출 + 비용/속도 통합 검증** |
+
+---
+
+## 🏗️ 프로젝트 구조
+
+```
+project/
+├── main.py                 # FastAPI 앱 + 엔드포인트
+├── database.py             # SQLite + SQLModel
+├── models.py               # ApiKey, CallLog 테이블
+├── crypto.py               # Fernet 암복호화
+├── pricing.py              # 제공자/모델별 단가 + 비용 계산
+├── providers/
+│   ├── __init__.py
+│   ├── base.py             # BaseProvider 추상 클래스
+│   ├── openai_provider.py  # OpenAI + 커스텀 base_url
+│   ├── anthropic_provider.py
+│   └── gemini_provider.py
+└── static/
+    └── index.html          # 확장된 UI
+```
+
+---
+
+## 🔐 1. 키 암호화 저장 (`crypto.py`)
+
+실제 LLM 호출에 키를 **복호화해서 써야 하므로** 해시가 아닌 **양방향 암호화(Fernet)** 를 사용합니다. `SECRET_KEY` 환경변수에서 마스터 키를 유도합니다.
+
+```python
+# crypto.py
+import os, base64
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+def _get_fernet() -> Fernet:
+    secret = os.environ["SECRET_KEY"].encode()  # 반드시 설정
+    hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=b"ai-verifier", info=b"api-key")
+    return Fernet(base64.urlsafe_b64encode(hkdf.derive(secret)))
+
+def encrypt_key(raw: str) -> str:
+    return _get_fernet().encrypt(raw.encode()).decode()
+
+def decrypt_key(token: str) -> str:
+    return _get_fernet().decrypt(token.encode()).decode()
+
+def mask_key(raw: str) -> str:
+    """응답용 마스킹: sk-...abcd"""
+    return raw[:7] + "..." + raw[-4:] if len(raw) > 12 else "***"
+```
+
+---
+
+## 🗃️ 2. 데이터 모델 (`models.py` + `database.py`)
+
+```python
+# database.py
+from sqlmodel import SQLModel, Session, create_engine
+engine = create_engine("sqlite:///./verifier.db", connect_args={"check_same_thread": False})
+
+def get_session():
+    with Session(engine) as s:
+        yield s
+```
+
+```python
+# models.py
+from datetime import datetime
+from typing import Optional
+from sqlmodel import SQLModel, Field
+
+class ApiKey(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    label: str                          # 사용자 지정 이름
+    provider: str                       # openai | anthropic | gemini | custom
+    base_url: Optional[str] = None      # custom / OpenAI 호환용
+    encrypted_key: str                  # Fernet 암호문
+    is_default: bool = False
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+class CallLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    key_id: Optional[int] = Field(default=None, foreign_key="apikey.id")
+    provider: str
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    success: bool = True
+    error: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+```
+
+---
+
+## 🧩 3. 제공자 추상화 (`providers/`)
+
+제공자마다 요청/응답 스키마가 다르므로 **공통 인터페이스**로 감쌉니다. `dr-providers`가 제공자별 `base_url`·키 매핑을 추상화하는 것과 같은 접근입니다.
+
+```python
+# providers/base.py
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+@dataclass
+class Usage:
+    prompt_tokens: int
+    completion_tokens: int
+    model: str
+
+@dataclass
+class CallResult:
+    text: str
+    usage: Usage
+    latency_ms: float
+
+class BaseProvider(ABC):
+    def __init__(self, api_key: str, base_url: str | None = None):
+        self.api_key = api_key
+        self.base_url = base_url
+
+    @abstractmethod
+    def validate(self) -> tuple[bool, str]:
+        """키 유효성 + 모델 접근 권한 검증"""
+
+    @abstractmethod
+    def call(self, prompt: str, model: str) -> CallResult:
+        """비스트리밍 호출"""
+
+    @abstractmethod
+    def stream(self, prompt: str, model: str):
+        """토큰 단위 제너레이터 (SSE용)"""
+```
+
+### OpenAI 호환 제공자 (커스텀 base_url 포함)
+
+```python
+# providers/openai_provider.py
+import time
+from openai import OpenAI, AuthenticationError
+from .base import BaseProvider, CallResult, Usage
+
+class OpenAIProvider(BaseProvider):
+    def _client(self):
+        return OpenAI(api_key=self.api_key, base_url=self.base_url or "https://api.openai.com/v1")
+
+    def validate(self):
+        try:
+            self._client().models.list()
+            return True, "OK"
+        except AuthenticationError:
+            return False, "인증 실패 (401)"
+        except Exception as e:
+            return False, str(e)
+
+    def call(self, prompt, model):
+        t0 = time.perf_counter()
+        r = self._client().chat.completions.create(
+            model=model, messages=[{"role": "user", "content": prompt}]
+        )
+        return CallResult(
+            text=r.choices[0].message.content,
+            usage=Usage(r.usage.prompt_tokens, r.usage.completion_tokens, r.model),
+            latency_ms=(time.perf_counter() - t0) * 1000,
+        )
+
+    def stream(self, prompt, model):
+        for chunk in self._client().chat.completions.create(
+            model=model, messages=[{"role": "user", "content": prompt}], stream=True
+        ):
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+```
+
+> **커스텀 base_url**이 핵심입니다. `base_url`만 바꾸면 **OpenRouter, LiteLLM, vLLM, Ollama** 등 OpenAI 호환 엔드포인트를 모두 같은 코드로 검증할 수 있습니다.
+
+### Anthropic / Gemini 제공자
+
+```python
+# providers/anthropic_provider.py
+import time
+from anthropic import Anthropic, AuthenticationError
+from .base import BaseProvider, CallResult, Usage
+
+class AnthropicProvider(BaseProvider):
+    def _client(self):
+        return Anthropic(api_key=self.api_key, base_url=self.base_url or None)
+
+    def validate(self):
+        try:
+            self._client().models.list()
+            return True, "OK"
+        except AuthenticationError:
+            return False, "인증 실패"
+        except Exception as e:
+            return False, str(e)
+
+    def call(self, prompt, model):
+        t0 = time.perf_counter()
+        r = self._client().messages.create(
+            model=model, max_tokens=1024,
+            messages=[{"role": "user", "content": prompt}]
+        )
+        return CallResult(
+            text=r.content[0].text,
+            usage=Usage(r.usage.input_tokens, r.usage.output_tokens, r.model),
+            latency_ms=(time.perf_counter() - t0) * 1000,
+        )
+```
+
+```python
+# providers/gemini_provider.py
+import time
+import google.generativeai as genai
+from .base import BaseProvider, CallResult, Usage
+
+class GeminiProvider(BaseProvider):
+    def validate(self):
+        try:
+            genai.configure(api_key=self.api_key)
+            list(genai.list_models())
+            return True, "OK"
+        except Exception as e:
+            return False, str(e)
+
+    def call(self, prompt, model):
+        genai.configure(api_key=self.api_key)
+        t0 = time.perf_counter()
+        m = genai.GenerativeModel(model)
+        r = m.generate_content(prompt)
+        usage = r.usage_metadata
+        return CallResult(
+            text=r.text,
+            usage=Usage(usage.prompt_token_count, usage.candidates_token_count, model),
+            latency_ms=(time.perf_counter() - t0) * 1000,
+        )
+```
+
+---
+
+## 💰 4. 비용 계산 (`pricing.py`)
+
+제공자별 단가를 **백엔드에서 단일 관리**하여 프론트/백엔드 불일치를 제거합니다. `llm-costs` 같은 라이브러리를 써도 되지만, 단가 변경이 잦으므로 **테이블 직접 관리 + 환경변수 오버라이드**가 실용적입니다.
+
+```python
+# pricing.py
+# 1M 토큰당 USD (2025년 기준 예시 — 실제 단가는 각 제공자 페이지에서 확인)
+PRICING: dict[str, dict[str, dict[str, float]]] = {
+    "openai": {
+        "gpt-4o-mini":  {"in": 0.15, "out": 0.60},
+        "gpt-4o":       {"in": 2.50, "out": 10.00},
+        "gpt-4.1-mini": {"in": 0.40, "out": 1.60},
+    },
+    "anthropic": {
+        "claude-sonnet-4-20250514": {"in": 3.00, "out": 15.00},
+        "claude-3-5-haiku-20241022": {"in": 0.80, "out": 4.00},
+    },
+    "gemini": {
+        "gemini-2.5-flash": {"in": 0.30, "out": 2.50},
+        "gemini-2.5-pro":   {"in": 1.25, "out": 10.00},
+    },
+}
+
+def calculate_cost(provider: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    table = PRICING.get(provider, {})
+    # 모델명이 정확히 일치하지 않으면 prefix 매칭 (예: gpt-4o-2024-08-06 → gpt-4o)
+    rate = table.get(model) or next(
+        (v for k, v in table.items() if model.startswith(k)), None
+    )
+    if not rate:
+        return 0.0
+    return (prompt_tokens / 1_000_000) * rate["in"] + (completion_tokens / 1_000_000) * rate["out"]
+```
+
+---
+
+## 🌐 5. FastAPI 엔드포인트 (`main.py`)
+
+### 키 관리 CRUD
+
+```python
+from fastapi import FastAPI, Depends, HTTPException
+from sqlmodel import Session, select
+from crypto import encrypt_key, decrypt_key, mask_key
+from providers.openai_provider import OpenAIProvider
+from providers.anthropic_provider import AnthropicProvider
+from providers.gemini_provider import GeminiProvider
+
+PROVIDERS = {"openai": OpenAIProvider, "anthropic": AnthropicProvider, "gemini": GeminiProvider}
+
+def resolve_provider(record: ApiKey):
+    cls = PROVIDERS.get(record.provider)
+    if record.provider == "custom":
+        cls = OpenAIProvider          # 커스텀은 OpenAI 호환으로 처리
+    if not cls:
+        raise HTTPException(400, f"지원하지 않는 제공자: {record.provider}")
+    return cls(decrypt_key(record.encrypted_key), record.base_url)
+
+@app.post("/keys")
+def create_key(body: ApiKeyCreate, session: Session = Depends(get_session)):
+    # 동일 라벨 중복 방지 등 검증 생략
+    record = ApiKey(
+        label=body.label, provider=body.provider, base_url=body.base_url,
+        encrypted_key=encrypt_key(body.api_key),
+        is_default=body.is_default,
+    )
+    session.add(record); session.commit(); session.refresh(record)
+    return {"id": record.id, "label": record.label, "provider": record.provider,
+            "masked_key": mask_key(body.api_key)}
+
+@app.get("/keys")
+def list_keys(session: Session = Depends(get_session)):
+    rows = session.exec(select(ApiKey)).all()
+    return [{"id": k.id, "label": k.label, "provider": k.provider,
+             "base_url": k.base_url, "is_default": k.is_default,
+             "masked_key": mask_key(decrypt_key(k.encrypted_key))} for k in rows]
+
+@app.delete("/keys/{key_id}")
+def delete_key(key_id: int, session: Session = Depends(get_session)):
+    obj = session.get(ApiKey, key_id)
+    if not obj: raise HTTPException(404, "키 없음")
+    session.delete(obj); session.commit()
+    return {"ok": True}
+```
+
+### 키 검증 (저장된 키 대상)
+
+```python
+@app.post("/keys/{key_id}/verify")
+def verify_saved_key(key_id: int, session: Session = Depends(get_session)):
+    record = session.get(ApiKey, key_id)
+    if not record: raise HTTPException(404, "키 없음")
+    provider = resolve_provider(record)
+    ok, msg = provider.validate()
+    return {"valid": ok, "message": msg, "provider": record.provider, "label": record.label}
+```
+
+### 통합 호출 테스트 (비용·속도·이력 저장)
+
+```python
+@app.post("/test")
+def test_call(body: TestRequest, session: Session = Depends(get_session)):
+    record = session.get(ApiKey, body.key_id)
+    if not record: raise HTTPException(404, "키 없음")
+    provider = resolve_provider(record)
+    try:
+        result = provider.call(body.prompt, body.model)
+        cost = calculate_cost(record.provider, result.usage.model,
+                              result.usage.prompt_tokens, result.usage.completion_tokens)
+        log = CallLog(key_id=record.id, provider=record.provider, model=result.usage.model,
+                      prompt_tokens=result.usage.prompt_tokens,
+                      completion_tokens=result.usage.completion_tokens,
+                      cost_usd=cost, latency_ms=result.latency_ms, success=True)
+        session.add(log); session.commit()
+        return {"text": result.text, "usage": result.usage.__dict__,
+                "latency_ms": round(result.latency_ms, 2),
+                "cost_usd": round(cost, 8), "provider": record.provider}
+    except Exception as e:
+        log = CallLog(key_id=record.id, provider=record.provider, model=body.model,
+                      success=False, error=str(e)[:500])
+        session.add(log); session.commit()
+        raise HTTPException(400, f"호출 실패: {e}")
+```
+
+### SSE 스트리밍
+
+`EventSourceResponse` 또는 `StreamingResponse`로 토큰을 흘려보냅니다. FastAPI에서 동기 이터레이터를 그대로 `yield`하면 이벤트 루프를 막을 수 있으므로, **비동기 제너레이터**로 감싸는 것이 안전합니다.
+
+```python
+from fastapi.responses import StreamingResponse
+import json, asyncio
+
+@app.post("/test/stream")
+async def test_stream(body: TestRequest, session: Session = Depends(get_session)):
+    record = session.get(ApiKey, body.key_id)
+    if not record: raise HTTPException(404, "키 없음")
+    provider = resolve_provider(record)
+
+    async def event_gen():
+        try:
+            for token in provider.stream(body.prompt, body.model):
+                yield f"data: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
+                await asyncio.sleep(0)   # 이벤트 루프 양보
+            yield f"data: {json.dumps({'done': True})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+```
+
+### 이력 조회
+
+```python
+@app.get("/history")
+def history(limit: int = 50, session: Session = Depends(get_session)):
+    rows = session.exec(select(CallLog).order_by(CallLog.created_at.desc()).limit(limit)).all()
+    return rows
+```
+
+---
+
+## 🖥️ 6. UI 고도화 핵심 변경점
+
+기존 UI를 **3개 탭**으로 재구성합니다.
+
+### ① 키 관리 탭 (신규)
+
+- **추가 폼**: 라벨, 제공자 선택(`openai`/`anthropic`/`gemini`/`custom`), `custom` 선택 시 **base_url 입력란 노출**, API 키 입력
+- **키 목록 테이블**: 라벨 · 제공자 · 마스킹된 키 · 기본키 여부 · **[검증] [삭제]** 버튼
+- 검증 결과는 기존과 동일하게 **초록/빨강 배지**로 표시
+
+```html
+<!-- 키 추가 폼 예시 -->
+<div class="row">
+  <input id="keyLabel" placeholder="예: 내 OpenAI 프로덕션 키">
+  <select id="keyProvider" onchange="toggleBaseUrl()">
+    <option value="openai">OpenAI</option>
+    <option value="anthropic">Anthropic</option>
+    <option value="gemini">Gemini</option>
+    <option value="custom">OpenAI 호환 (커스텀)</option>
+  </select>
+</div>
+<div class="row" id="baseUrlRow" style="display:none">
+  <input id="keyBaseUrl" placeholder="https://openrouter.ai/api/v1">
+</div>
+<input id="keyRaw" type="password" placeholder="API Key">
+<button onclick="addKey()">키 등록</button>
+```
+
+### ② 테스트 탭
+
+- **키 선택 드롭다운**: 등록된 키 목록을 불러와 선택 (매번 키 입력 불필요)
+- 선택된 키의 **제공자에 맞는 모델 목록**을 자동으로 채움 (`/pricing` 또는 하드코딩 매핑)
+- **스트리밍 토글**: 체크 시 `/test/stream`으로 호출하여 응답을 실시간 표시
+- 결과 카드: **속도 · 입력 토큰 · 출력 토큰 · 비용** (기존과 동일하되 백엔드 계산값 사용)
+
+```javascript
+async function loadKeys() {
+  const res = await fetch('/keys');
+  const keys = await res.json();
+  const sel = document.getElementById('keySelect');
+  sel.innerHTML = keys.map(k =>
+    `<option value="${k.id}" data-provider="${k.provider}">${k.label} (${k.provider})</option>`
+  ).join('');
+  sel.onchange = () => loadModels(sel.selectedOptions[0].dataset.provider);
+}
+```
+
+### ③ 이력 탭
+
+- `/history`에서 불러와 **최신순 테이블**로 표시 (새로고침해도 유지)
+- 컬럼: 시각 · 라벨/제공자 · 모델 · 입력 · 출력 · 비용 · 속도 · 성공 여부
+
+---
+
+## ⚙️ 7. 실행 및 환경 설정
+
+```bash
+pip install fastapi uvicorn sqlmodel cryptography openai anthropic google-generativeai sse-starlette
+
+export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+uvicorn main:app --reload
+```
+
+> **주의**: `SECRET_KEY`를 잃으면 저장된 키를 **복호화할 수 없습니다**. 운영 환경에서는 반드시 안전한 시크릿 매니저에 보관하세요. 또한 `verifier.db` 파일에는 암호문만 저장되지만, 파일 자체의 접근 권한도 제한해야 합니다.
+
+---
+
+## ✅ 고도화 요약
+
+| 요청 | 구현 방식 |
+| :--- | :--- |
+| **커스텀 API 키 추가** | `POST /keys`로 라벨·제공자·base_url·키를 등록, Fernet 암호화 저장, UI에서 CRUD |
+| **다중 제공자** | `BaseProvider` 추상화 + OpenAI/Anthropic/Gemini/커스텀(OpenAI 호환) 구현 |
+| **비용 정확도** | 백엔드 `pricing.py` 단가 테이블 + prefix 매칭 |
+| **스트리밍** | `/test/stream` SSE + 비동기 제너레이터 |
+| **이력 영속화** | `CallLog` 테이블 + `/history` 조회 |
+| **보안** | 키 마스킹 응답, Fernet 양방향 암호화, `SecretStr` 사용 권장 |
+
+이 구조면 **"키를 한 번 등록해두고, 여러 제공자를 같은 UI로 검증하며, 모든 호출의 비용·속도·결과를 영구 기록"** 하는 실사용 가능한 검증 플랫폼이 됩니다. 특정 부분(예: `custom` 제공자의 모델 자동 발견, 프롬프트 템플릿 저장, 예산 초과 알림)을 더 깊이 파고들고 싶으시면 말씀해 주세요.
