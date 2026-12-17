@@ -5,3 +5,6 @@ __pycache__/
 verifier.db
 .secret_key
 .env
+
+.vercel
+.env*

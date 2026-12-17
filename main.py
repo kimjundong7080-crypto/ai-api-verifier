@@ -16,8 +16,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import os
 import re
+import secrets
 import time
 
 import httpx
@@ -27,7 +30,7 @@ from pathlib import Path
 from typing import AsyncIterator, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, SQLModel, select
@@ -52,7 +55,9 @@ ProviderName = Literal[
 
 
 def _ensure_schema() -> None:
-    """기존 DB에 새 컬럼(ApiKey.model)을 추가한다."""
+    """기존 SQLite DB에 새 컬럼(ApiKey.model)을 추가한다."""
+    if engine.dialect.name != "sqlite":
+        return
     with engine.begin() as conn:
         columns = {
             row[1] for row in conn.exec_driver_sql("PRAGMA table_info(apikey)")
@@ -69,6 +74,33 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AI API 검증 도구", version="1.0.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _password_gate(request, call_next):
+    """APP_PASSWORD 가 설정된 배포에서는 HTTP Basic 인증을 요구한다.
+
+    로컬 개발(APP_PASSWORD 없음)에서는 기존처럼 인증 없이 동작한다.
+    """
+    password = os.environ.get("APP_PASSWORD", "")
+    if not password:
+        return await call_next(request)
+    supplied = ""
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(header.split(" ", 1)[1]).decode("utf-8")
+            _, _, supplied = decoded.partition(":")
+        except Exception:  # noqa: BLE001 - 잘못된 헤더는 인증 실패로 처리
+            supplied = ""
+    if not supplied or not secrets.compare_digest(supplied, password):
+        return Response(
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="AI API Verifier"'},
+        )
+    return await call_next(request)
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -695,6 +727,13 @@ async def verify_saved_key(
     }
 
 
+_FREE_DAILY_LIMIT_HINT = (
+    "OpenRouter 무료 모델 일일 한도를 다 썼습니다. "
+    "한도는 매일 00:00 UTC(한국 시간 09:00)에 초기화됩니다. "
+    "5크레딧 이상 충전하면 하루 1000회로 늘어납니다: https://openrouter.ai/settings/credits"
+)
+
+
 async def _call_with_retry(
     provider: BaseProvider, prompt: str, model: str, max_tokens: int
 ):
@@ -706,6 +745,16 @@ async def _call_with_retry(
         try:
             result = await provider.call(prompt, model, max_tokens=max_tokens)
         except ProviderError as exc:
+            message = str(exc).lower()
+            daily_limit = (
+                "free-models-per-day" in message
+                or "free model requests per day" in message
+            )
+            # 일일 무료 한도 초과는 기다려도 그날 안에는 풀리지 않으므로 재시도하지 않는다.
+            if daily_limit:
+                raise ProviderError(
+                    f"{_FREE_DAILY_LIMIT_HINT} [원문] {exc}", exc.status_code
+                ) from exc
             if exc.status_code in (429, 502, 503) and rate_attempts < len(rate_delays):
                 await asyncio.sleep(rate_delays[rate_attempts])
                 rate_attempts += 1
