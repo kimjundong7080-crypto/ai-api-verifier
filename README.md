@@ -1,6 +1,6 @@
 # AI API 검증 도구
 
-등록해 둔 API 키를 다시 입력하지 않고, OpenAI / Anthropic / Gemini / OpenAI 호환(커스텀 base_url)
+등록해 둔 API 키를 다시 입력하지 않고, OpenAI / OpenRouter / Anthropic / Gemini / OpenAI 호환(커스텀 base_url)
 제공자를 같은 UI에서 **키 검증 · 실제 호출 · 비용/속도 측정 · 이력 확인** 하는 도구입니다.
 
 ## 구성
@@ -26,6 +26,14 @@ py -3.14 -m venv .venv
 
 브라우저에서 http://127.0.0.1:8000 접속.
 
+## RouterPlus
+
+RouterPlus 게이트웨이(`https://api.routerplus.com/v1`)를 제공자 `routerplus` 로 사용할 수 있습니다.
+API 키는 환경변수 `ROUTERPLUS_API_KEY` 에서 읽습니다(예: `.env.example` 참고).
+테스트 호출 전에 https://app.routerplus.com/console/billing 에서 최소 $25 를 직접 충전하세요
+(RouterPlus 가 첫 $100 까지 같은 금액을 지원합니다). 429 `insufficient_quota` 는 재시도하지 않고
+충전 안내를 반환합니다.
+
 ## SECRET_KEY
 
 키는 Fernet 으로 암호화되어 `verifier.db` 에 저장됩니다. 마스터 키는 `SECRET_KEY`
@@ -43,9 +51,19 @@ export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
 | GET | `/meta` | 제공자 라벨·모델 카탈로그·기본 base_url |
+| GET | `/settings` | UI 설정 조회 (활성 탭·테스트 입력값·키 등록 폼) |
+| PUT | `/settings` | UI 설정 저장 (API 키 원문은 저장하지 않음) |
+| GET | `/openrouter/free-models` | OpenRouter 무료 모델 실시간 목록(10분 캐시) |
+| GET | `/openrouter/admin/status` | OpenRouter 관리자 키 연결 상태 |
+| PUT | `/openrouter/admin/key` | OpenRouter 관리자(Management) 키 검증 후 암호화 저장 |
+| DELETE | `/openrouter/admin/key` | 저장된 관리자 키 삭제 |
+| GET | `/openrouter/admin/credits` | OpenRouter 계정 크레딧 조회 |
+| GET | `/openrouter/admin/keys` | OpenRouter 계정 API 키 목록 |
+| POST | `/openrouter/admin/keys` | OpenRouter API 키 생성 후 앱 키로 저장 |
+| DELETE | `/openrouter/admin/keys/{hash}` | OpenRouter 계정 API 키 삭제 |
 | GET | `/keys` | 등록 키 목록(마스킹) |
-| POST | `/keys` | 키 등록 (label, provider, api_key, base_url, is_default) |
-| PATCH | `/keys/{id}` | 라벨·base_url·기본키 수정 |
+| POST | `/keys` | 키 등록 (label, provider, api_key, base_url, model, is_default) |
+| PATCH | `/keys/{id}` | 라벨·base_url·기본 모델·기본키 수정 |
 | DELETE | `/keys/{id}` | 키 삭제 |
 | POST | `/keys/{id}/verify` | 키 유효성 검증 |
 | POST | `/test` | 호출 테스트(토큰·비용·지연·이력 저장) |

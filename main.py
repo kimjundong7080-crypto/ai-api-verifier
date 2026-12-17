@@ -15,9 +15,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
+
+import httpx
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Literal, Optional
 
@@ -29,7 +34,7 @@ from sqlmodel import Session, SQLModel, select
 
 from crypto import KeyDecryptionError, decrypt_key, encrypt_key, mask_key
 from database import engine, get_session
-from models import ApiKey, CallLog
+from models import ApiKey, AppSetting, CallLog, ManagementKey, utcnow
 from pricing import (
     DEFAULT_BASE_URLS,
     MODEL_CATALOG,
@@ -38,14 +43,28 @@ from pricing import (
     find_rate,
 )
 from providers import BaseProvider, ProviderError, create_provider
+from providers.openrouter_admin import OpenRouterAdminClient, OpenRouterAdminError
 
 STATIC_DIR = Path(__file__).with_name("static")
-ProviderName = Literal["openai", "anthropic", "gemini", "custom"]
+ProviderName = Literal[
+    "openai", "openrouter", "routerplus", "anthropic", "gemini", "custom"
+]
+
+
+def _ensure_schema() -> None:
+    """기존 DB에 새 컬럼(ApiKey.model)을 추가한다."""
+    with engine.begin() as conn:
+        columns = {
+            row[1] for row in conn.exec_driver_sql("PRAGMA table_info(apikey)")
+        }
+        if columns and "model" not in columns:
+            conn.exec_driver_sql("ALTER TABLE apikey ADD COLUMN model VARCHAR")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     SQLModel.metadata.create_all(engine)
+    _ensure_schema()
     yield
 
 
@@ -61,6 +80,7 @@ class ApiKeyCreate(BaseModel):
     provider: ProviderName
     api_key: str = Field(min_length=8, max_length=512)
     base_url: Optional[str] = None
+    model: Optional[str] = Field(default=None, max_length=200)
     is_default: bool = False
 
     @model_validator(mode="after")
@@ -73,6 +93,8 @@ class ApiKeyCreate(BaseModel):
             self.base_url = self.base_url.strip().rstrip("/")
             if not self.base_url.startswith(("http://", "https://")):
                 raise ValueError("base_url 은 http:// 또는 https:// 로 시작해야 합니다.")
+        if self.model is not None:
+            self.model = self.model.strip() or None
         if self.provider == "custom" and not self.base_url:
             raise ValueError("custom 제공자는 base_url 이 필요합니다.")
         return self
@@ -81,7 +103,24 @@ class ApiKeyCreate(BaseModel):
 class ApiKeyUpdate(BaseModel):
     label: Optional[str] = Field(default=None, min_length=1, max_length=100)
     base_url: Optional[str] = None
+    model: Optional[str] = Field(default=None, max_length=200)
     is_default: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "ApiKeyUpdate":
+        if self.label is not None:
+            self.label = self.label.strip()
+            if not self.label:
+                raise ValueError("라벨을 입력하세요.")
+        if self.model is not None:
+            self.model = self.model.strip()
+        if self.base_url is not None:
+            self.base_url = self.base_url.strip().rstrip("/")
+            if self.base_url and not self.base_url.startswith(
+                ("http://", "https://")
+            ):
+                raise ValueError("base_url 은 http:// 또는 https:// 로 시작해야 합니다.")
+        return self
 
 
 class TestRequest(BaseModel):
@@ -89,6 +128,102 @@ class TestRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     model: str = Field(min_length=1, max_length=200)
     max_tokens: int = Field(default=512, ge=16, le=8192)
+
+
+class TestSettings(BaseModel):
+    key_id: Optional[int] = None
+    models: list[str] = Field(default_factory=list)
+    max_tokens: int = Field(default=512, ge=16, le=8192)
+    prompt: str = Field(default="한 문장으로 자기소개 해줘.", max_length=20000)
+    stream: bool = False
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "TestSettings":
+        cleaned: list[str] = []
+        for model in self.models:
+            name = model.strip()[:200]
+            if name and name not in cleaned:
+                cleaned.append(name)
+        self.models = cleaned[:100]
+        return self
+
+
+class KeyFormSettings(BaseModel):
+    label: str = Field(default="", max_length=100)
+    provider: ProviderName = "openai"
+    base_url: Optional[str] = Field(default=None, max_length=500)
+    model: Optional[str] = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "KeyFormSettings":
+        self.label = self.label.strip()
+        if self.base_url is not None:
+            self.base_url = self.base_url.strip().rstrip("/")
+            if self.base_url and not self.base_url.startswith(
+                ("http://", "https://")
+            ):
+                raise ValueError("base_url 은 http:// 또는 https:// 로 시작해야 합니다.")
+            self.base_url = self.base_url or None
+        if self.model is not None:
+            self.model = self.model.strip() or None
+        return self
+
+
+class UISettings(BaseModel):
+    active_tab: Literal["keys", "test", "history", "admin"] = "keys"
+    test: TestSettings = Field(default_factory=TestSettings)
+    key_form: KeyFormSettings = Field(default_factory=KeyFormSettings)
+
+
+class AdminKeySave(BaseModel):
+    label: str = Field(default="OpenRouter 관리자 키", max_length=100)
+    api_key: str = Field(min_length=8, max_length=512)
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "AdminKeySave":
+        self.label = self.label.strip() or "OpenRouter 관리자 키"
+        self.api_key = self.api_key.strip()
+        if len(self.api_key) < 8:
+            raise ValueError("관리자 키를 입력하세요.")
+        return self
+
+
+class AdminKeyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=256)
+    limit: Optional[float] = Field(default=None, ge=0, lt=1000000)
+    limit_reset: Optional[Literal["daily", "weekly", "monthly"]] = None
+    expires_at: Optional[str] = Field(default=None, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "AdminKeyCreate":
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("키 이름을 입력하세요.")
+        if self.expires_at is not None:
+            self.expires_at = self.expires_at.strip() or None
+        if self.expires_at:
+            try:
+                parsed = datetime.fromisoformat(
+                    self.expires_at.replace("Z", "+00:00")
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    "expires_at 은 ISO 8601 형식이어야 합니다. 예: 2027-12-31T23:59:59Z"
+                ) from exc
+            if parsed.tzinfo is None:
+                raise ValueError("expires_at 에 시간대(Z 또는 +00:00)를 포함하세요.")
+        if self.model is not None:
+            self.model = self.model.strip() or None
+        return self
+
+
+_SETTINGS_KEY = "ui"
+
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_FREE_MODELS_CACHE: list[dict] = []
+_FREE_MODELS_EXPIRES: float = 0.0
+_FREE_MODELS_TTL = 600.0
 
 
 # --------------------------------------------------------------------------
@@ -101,6 +236,13 @@ def _masked_key(row: ApiKey) -> str:
         return "복호화 실패"
 
 
+def _iso_utc(value: datetime) -> str:
+    """SQLite는 tzinfo를 보관하지 않으므로 naive 값은 UTC로 간주해 오프셋을 붙인다."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 def _key_out(row: ApiKey) -> dict:
     return {
         "id": row.id,
@@ -108,9 +250,10 @@ def _key_out(row: ApiKey) -> dict:
         "provider": row.provider,
         "provider_label": PROVIDER_LABELS.get(row.provider, row.provider),
         "base_url": row.base_url,
+        "model": row.model,
         "is_default": row.is_default,
         "masked_key": _masked_key(row),
-        "created_at": row.created_at.isoformat(),
+        "created_at": _iso_utc(row.created_at),
     }
 
 
@@ -126,7 +269,10 @@ def _provider_for(record: ApiKey) -> BaseProvider:
         raw_key = decrypt_key(record.encrypted_key)
     except KeyDecryptionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return create_provider(record.provider, raw_key, record.base_url)
+    try:
+        return create_provider(record.provider, raw_key, record.base_url)
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _log(
@@ -160,6 +306,66 @@ def _log(
     session.commit()
 
 
+def _admin_row(session: Session) -> Optional[ManagementKey]:
+    return session.get(ManagementKey, 1)
+
+
+def _admin_status(row: Optional[ManagementKey]) -> dict:
+    if row is None:
+        return {
+            "configured": False,
+            "label": None,
+            "masked_key": None,
+            "created_at": None,
+        }
+    try:
+        masked = mask_key(decrypt_key(row.encrypted_key))
+    except KeyDecryptionError:
+        masked = "복호화 실패"
+    return {
+        "configured": True,
+        "label": row.label,
+        "masked_key": masked,
+        "created_at": _iso_utc(row.created_at),
+    }
+
+
+def _admin_client(session: Session) -> OpenRouterAdminClient:
+    row = _admin_row(session)
+    if row is None:
+        raise HTTPException(
+            status_code=400, detail="OpenRouter 관리자 키가 등록되지 않았습니다."
+        )
+    try:
+        raw_key = decrypt_key(row.encrypted_key)
+    except KeyDecryptionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return OpenRouterAdminClient(raw_key)
+
+
+def _admin_http_error(exc: OpenRouterAdminError) -> HTTPException:
+    code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 400
+    return HTTPException(status_code=code, detail=str(exc))
+
+
+def _admin_key_out(item: dict) -> dict:
+    return {
+        "hash": item.get("hash"),
+        "name": item.get("name") or item.get("label"),
+        "label": item.get("label"),
+        "disabled": bool(item.get("disabled")),
+        "limit": item.get("limit"),
+        "limit_remaining": item.get("limit_remaining"),
+        "limit_reset": item.get("limit_reset"),
+        "usage": item.get("usage") or 0.0,
+        "usage_daily": item.get("usage_daily") or 0.0,
+        "usage_monthly": item.get("usage_monthly") or 0.0,
+        "created_at": item.get("created_at"),
+        "last_used_at": item.get("last_used_at"),
+        "expires_at": item.get("expires_at"),
+    }
+
+
 def _clear_other_defaults(session: Session, keep_id: Optional[int]) -> None:
     rows = session.exec(select(ApiKey).where(ApiKey.is_default == True)).all()  # noqa: E712
     for row in rows:
@@ -185,6 +391,230 @@ def meta() -> dict:
     }
 
 
+@app.get("/settings")
+def get_settings(session: Session = Depends(get_session)) -> UISettings:
+    row = session.get(AppSetting, _SETTINGS_KEY)
+    if row is None:
+        return UISettings()
+    try:
+        return UISettings.model_validate_json(row.value)
+    except ValueError:
+        # 형식이 깨진 설정은 기본값으로 대체한다.
+        return UISettings()
+
+
+@app.put("/settings")
+def put_settings(
+    body: UISettings, session: Session = Depends(get_session)
+) -> UISettings:
+    row = session.get(AppSetting, _SETTINGS_KEY)
+    payload = body.model_dump_json()
+    if row is None:
+        row = AppSetting(key=_SETTINGS_KEY, value=payload)
+    else:
+        row.value = payload
+        row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+    return body
+
+
+# --------------------------------------------------------------------------
+# OpenRouter 관리자(Management API) 연동
+# --------------------------------------------------------------------------
+async def _load_openrouter_free_models() -> list[dict]:
+    """OpenRouter 공개 모델 목록에서 무료 모델만 골라 반환한다(10분 캐시)."""
+    global _FREE_MODELS_CACHE, _FREE_MODELS_EXPIRES
+    now = time.monotonic()
+    if _FREE_MODELS_CACHE and now < _FREE_MODELS_EXPIRES:
+        return _FREE_MODELS_CACHE
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.get(
+                _OPENROUTER_MODELS_URL,
+                headers={"User-Agent": "ai-api-verifier/1.0"},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"OpenRouter 모델 목록 연결 실패: {exc}"
+        ) from exc
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenRouter 모델 목록 오류: HTTP {response.status_code}",
+        )
+    try:
+        items = response.json().get("data") or []
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="OpenRouter 모델 목록 응답을 해석하지 못했습니다."
+        ) from exc
+    free: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "")
+        if not model_id:
+            continue
+        pricing = item.get("pricing") or {}
+        try:
+            prompt_price = float(pricing.get("prompt", 1) or 0)
+            completion_price = float(pricing.get("completion", 1) or 0)
+        except (TypeError, ValueError):
+            continue
+        if model_id.endswith(":free") or (
+            prompt_price == 0 and completion_price == 0
+        ):
+            arch = item.get("architecture") or {}
+            output_modalities = arch.get("output_modalities") or []
+            # 음악·이미지 등 텍스트 외 출력 모델은 일반 채팅 호출 테스트에서 제외한다.
+            if output_modalities and any(m != "text" for m in output_modalities):
+                continue
+            supported = item.get("supported_parameters") or []
+            # tools 전용 등 일반 텍스트 생성을 지원하지 않는 모델은 제외한다.
+            if supported and "max_tokens" not in supported:
+                continue
+            free.append(
+                {
+                    "id": model_id,
+                    "name": item.get("name") or model_id,
+                    "context_length": item.get("context_length"),
+                    "output_modalities": output_modalities,
+                }
+            )
+    free.sort(key=lambda m: m["id"])
+    _FREE_MODELS_CACHE = free
+    _FREE_MODELS_EXPIRES = now + _FREE_MODELS_TTL
+    return free
+
+
+@app.get("/openrouter/free-models")
+async def openrouter_free_models() -> dict:
+    models = await _load_openrouter_free_models()
+    return {"models": models, "count": len(models)}
+
+
+@app.get("/openrouter/admin/status")
+def openrouter_admin_status(session: Session = Depends(get_session)) -> dict:
+    return _admin_status(_admin_row(session))
+
+
+@app.put("/openrouter/admin/key")
+async def save_openrouter_admin_key(
+    body: AdminKeySave, session: Session = Depends(get_session)
+) -> dict:
+    client = OpenRouterAdminClient(body.api_key)
+    try:
+        await client.verify()
+    except OpenRouterAdminError as exc:
+        raise _admin_http_error(exc) from exc
+    row = _admin_row(session)
+    if row is None:
+        row = ManagementKey(
+            id=1, label=body.label, encrypted_key=encrypt_key(body.api_key)
+        )
+    else:
+        row.label = body.label
+        row.encrypted_key = encrypt_key(body.api_key)
+        row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return _admin_status(row)
+
+
+@app.delete("/openrouter/admin/key")
+def delete_openrouter_admin_key(session: Session = Depends(get_session)) -> dict:
+    row = _admin_row(session)
+    if row is not None:
+        session.delete(row)
+        session.commit()
+    return {"ok": True}
+
+
+@app.get("/openrouter/admin/credits")
+async def openrouter_admin_credits(session: Session = Depends(get_session)) -> dict:
+    client = _admin_client(session)
+    try:
+        info = await client.credits()
+    except OpenRouterAdminError as exc:
+        raise _admin_http_error(exc) from exc
+    total = info["total_credits"]
+    usage = info["total_usage"]
+    return {
+        "total_credits": total,
+        "total_usage": usage,
+        "remaining": round(total - usage, 6),
+    }
+
+
+@app.get("/openrouter/admin/keys")
+async def openrouter_admin_keys(
+    include_disabled: bool = Query(default=False),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> dict:
+    client = _admin_client(session)
+    try:
+        items = await client.list_keys(
+            include_disabled=include_disabled, include_expired=True, offset=offset
+        )
+    except OpenRouterAdminError as exc:
+        raise _admin_http_error(exc) from exc
+    return {"keys": [_admin_key_out(item) for item in items], "offset": offset}
+
+
+@app.post("/openrouter/admin/keys", status_code=201)
+async def create_openrouter_admin_key(
+    body: AdminKeyCreate, session: Session = Depends(get_session)
+) -> dict:
+    client = _admin_client(session)
+    try:
+        created = await client.create_key(
+            name=body.name,
+            limit=body.limit,
+            limit_reset=body.limit_reset,
+            expires_at=body.expires_at,
+        )
+    except OpenRouterAdminError as exc:
+        raise _admin_http_error(exc) from exc
+    plain_key = created.get("key")
+    data = created.get("data") if isinstance(created.get("data"), dict) else {}
+    if not isinstance(plain_key, str) or not plain_key:
+        raise HTTPException(
+            status_code=502, detail="OpenRouter 응답에 생성된 키가 없습니다."
+        )
+    record = ApiKey(
+        label=body.name,
+        provider="openrouter",
+        base_url=None,
+        model=body.model,
+        encrypted_key=encrypt_key(plain_key),
+        is_default=False,
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return {"created": _admin_key_out(data), "app_key": _key_out(record)}
+
+
+@app.delete("/openrouter/admin/keys/{key_hash}")
+async def delete_openrouter_admin_key(
+    key_hash: str, session: Session = Depends(get_session)
+) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key_hash):
+        raise HTTPException(status_code=422, detail="올바르지 않은 키 해시입니다.")
+    client = _admin_client(session)
+    try:
+        result = await client.delete_key(key_hash)
+    except OpenRouterAdminError as exc:
+        raise _admin_http_error(exc) from exc
+    return {
+        "deleted": bool(result.get("deleted", True)),
+        "propagation_seconds": result.get("propagation_seconds"),
+    }
+
+
 # --------------------------------------------------------------------------
 # 키 관리 CRUD
 # --------------------------------------------------------------------------
@@ -196,19 +626,19 @@ def list_keys(session: Session = Depends(get_session)) -> list[dict]:
 
 @app.post("/keys", status_code=201)
 def create_key(body: ApiKeyCreate, session: Session = Depends(get_session)) -> dict:
+    if body.is_default:
+        _clear_other_defaults(session, None)
     record = ApiKey(
         label=body.label,
         provider=body.provider,
         base_url=body.base_url,
+        model=body.model,
         encrypted_key=encrypt_key(body.api_key),
         is_default=body.is_default,
     )
     session.add(record)
     session.commit()
     session.refresh(record)
-    if record.is_default:
-        _clear_other_defaults(session, record.id)
-        session.commit()
     out = _key_out(record)
     out["masked_key"] = mask_key(body.api_key)
     return out
@@ -220,23 +650,22 @@ def update_key(
 ) -> dict:
     record = _get_key(session, key_id)
     if body.label is not None:
-        record.label = body.label.strip() or record.label
+        record.label = body.label
+    if body.model is not None:
+        record.model = body.model or None
     if body.base_url is not None:
-        base_url = body.base_url.strip().rstrip("/")
-        if base_url and not base_url.startswith(("http://", "https://")):
+        if record.provider == "custom" and not body.base_url:
             raise HTTPException(
-                status_code=422, detail="base_url 은 http(s):// 로 시작해야 합니다."
+                status_code=422, detail="custom 제공자는 base_url 이 필요합니다."
             )
-        record.base_url = base_url or None
+        record.base_url = body.base_url or None
     if body.is_default is not None:
         record.is_default = body.is_default
+    if body.is_default:
+        _clear_other_defaults(session, record.id)
     session.add(record)
     session.commit()
     session.refresh(record)
-    if record.is_default:
-        _clear_other_defaults(session, record.id)
-        session.commit()
-        session.refresh(record)
     return _key_out(record)
 
 
@@ -266,6 +695,35 @@ async def verify_saved_key(
     }
 
 
+async def _call_with_retry(
+    provider: BaseProvider, prompt: str, model: str, max_tokens: int
+):
+    """일시적 429/502/503과 추론 모델의 빈 응답을 한 번씩 재시도한다."""
+    rate_delays = (2.0, 5.0)
+    rate_attempts = 0
+    empty_retried = False
+    while True:
+        try:
+            result = await provider.call(prompt, model, max_tokens=max_tokens)
+        except ProviderError as exc:
+            if exc.status_code in (429, 502, 503) and rate_attempts < len(rate_delays):
+                await asyncio.sleep(rate_delays[rate_attempts])
+                rate_attempts += 1
+                continue
+            raise
+        # 추론 모델이 토큰 한도를 모두 추론에 쓰면 본문이 비어 돌아온다 → 한도를 2배로 늘려 1회 재시도
+        if (
+            not (result.text or "").strip()
+            and result.usage.completion_tokens >= max_tokens
+            and max_tokens < 8192
+            and not empty_retried
+        ):
+            empty_retried = True
+            max_tokens = min(8192, max_tokens * 2)
+            continue
+        return result
+
+
 @app.post("/test")
 async def test_call(
     body: TestRequest, session: Session = Depends(get_session)
@@ -275,7 +733,9 @@ async def test_call(
     started = time.perf_counter()
 
     try:
-        result = await provider.call(body.prompt, body.model, max_tokens=body.max_tokens)
+        result = await _call_with_retry(
+            provider, body.prompt, body.model, body.max_tokens
+        )
     except ProviderError as exc:
         latency = (time.perf_counter() - started) * 1000
         _log(
@@ -305,6 +765,7 @@ async def test_call(
             status_code=400, detail=f"호출 실패: {exc}"
         ) from exc
 
+    latency_ms = (time.perf_counter() - started) * 1000
     cost = calculate_cost(
         record.provider,
         result.usage.model,
@@ -320,7 +781,7 @@ async def test_call(
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         cost_usd=cost,
-        latency_ms=result.latency_ms,
+        latency_ms=latency_ms,
     )
     return {
         "text": result.text,
@@ -331,7 +792,7 @@ async def test_call(
             "prompt_tokens": result.usage.prompt_tokens,
             "completion_tokens": result.usage.completion_tokens,
         },
-        "latency_ms": round(result.latency_ms, 2),
+        "latency_ms": round(latency_ms, 2),
         "cost_usd": round(cost, 8),
         "priced": find_rate(record.provider, result.usage.model) is not None,
     }
@@ -348,42 +809,60 @@ async def test_stream(
     key_id = record.id
     key_label = record.label
     provider_name = record.provider
+    prompt = body.prompt
+    model = body.model
+    max_tokens = body.max_tokens
     started = time.perf_counter()
 
-    async def events() -> AsyncIterator[str]:
-        chars = 0
-        try:
-            async for token in provider.stream(
-                body.prompt, body.model, max_tokens=body.max_tokens
-            ):
-                chars += len(token)
-                yield f"data: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
-        except Exception as exc:  # noqa: BLE001
-            latency = (time.perf_counter() - started) * 1000
-            with Session(engine) as log_session:
-                _log(
-                    log_session,
-                    key_id=key_id,
-                    key_label=key_label,
-                    provider=provider_name,
-                    model=body.model,
-                    latency_ms=latency,
-                    success=False,
-                    error=str(exc),
-                )
-            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
-            return
-
-        latency = (time.perf_counter() - started) * 1000
+    def write_log(
+        success: bool, latency_ms: float, error: Optional[str] = None
+    ) -> None:
         with Session(engine) as log_session:
             _log(
                 log_session,
                 key_id=key_id,
                 key_label=key_label,
                 provider=provider_name,
-                model=body.model,
-                latency_ms=latency,
+                model=model,
+                latency_ms=latency_ms,
+                success=success,
+                error=error,
             )
+
+    async def events() -> AsyncIterator[str]:
+        chars = 0
+        logged = False
+        stream_iter = provider.stream(prompt, model, max_tokens=max_tokens)
+        try:
+            async for token in stream_iter:
+                chars += len(token)
+                yield f"data: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            # 클라이언트가 연결을 끊으면 스트림을 취소하고 이력에 남긴다.
+            if not logged:
+                logged = True
+                write_log(
+                    False,
+                    (time.perf_counter() - started) * 1000,
+                    "클라이언트 연결 해제로 스트리밍이 중단되었습니다.",
+                )
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logged = True
+            write_log(False, (time.perf_counter() - started) * 1000, str(exc))
+            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+        finally:
+            aclose = getattr(stream_iter, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:  # noqa: BLE001 - 정리 실패는 무시
+                    pass
+
+        latency = (time.perf_counter() - started) * 1000
+        write_log(True, latency)
+        logged = True
         yield (
             "data: "
             + json.dumps(
@@ -428,7 +907,8 @@ def history(
             "latency_ms": row.latency_ms,
             "success": row.success,
             "error": row.error,
-            "created_at": row.created_at.isoformat(),
+            "priced": find_rate(row.provider, row.model) is not None,
+            "created_at": _iso_utc(row.created_at),
         }
         for row in rows
     ]

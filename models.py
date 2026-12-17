@@ -17,9 +17,26 @@ class ApiKey(SQLModel, table=True):
     label: str = Field(index=True)
     provider: str  # openai | anthropic | gemini | custom
     base_url: Optional[str] = None
+    model: Optional[str] = None  # 키와 함께 저장하는 기본 모델
     encrypted_key: str
     is_default: bool = False
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class ManagementKey(SQLModel, table=True):
+    """OpenRouter 관리자(Management API) 키. 한 계정만 저장한다(id=1)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    label: str = "OpenRouter 관리자 키"
+    encrypted_key: str
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class AppSetting(SQLModel, table=True):
+    key: str = Field(primary_key=True)
+    value: str
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class CallLog(SQLModel, table=True):

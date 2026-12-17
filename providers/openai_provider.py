@@ -34,7 +34,11 @@ class OpenAIProvider(BaseProvider):
             return response.text[:300]
         error = data.get("error")
         if isinstance(error, dict):
-            return str(error.get("message") or error)[:300]
+            message = str(error.get("message") or error)
+            raw = (error.get("metadata") or {}).get("raw")
+            if isinstance(raw, str) and raw.strip() and raw.strip() != message:
+                message = f"{message} ({raw.strip()})"
+            return message[:300]
         if isinstance(error, str):
             return error[:300]
         return str(data.get("message") or response.text)[:300]
@@ -115,9 +119,9 @@ class OpenAIProvider(BaseProvider):
                 json=payload,
             ) as response:
                 if response.status_code >= 400:
-                    body = (await response.aread()).decode("utf-8", "replace")
+                    await response.aread()
                     raise ProviderError(
-                        f"HTTP {response.status_code}: {body[:300]}",
+                        f"HTTP {response.status_code}: {self._error_detail(response)}",
                         response.status_code,
                     )
                 async for line in response.aiter_lines():
