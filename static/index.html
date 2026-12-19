@@ -953,8 +953,12 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
   }
 
-  function drawSpeedBars(canvas, items, unit) {
-    var c = prepareCanvas(canvas, 180);
+  function drawSpeedBars(canvas, items, unit, columns) {
+    columns = Math.max(1, columns || 1);
+    var rows = Math.max(1, Math.ceil(items.length / columns));
+    var rowH = 34;
+    var height = Math.max(180, 20 + rows * rowH);
+    var c = prepareCanvas(canvas, height);
     var ctx = c.ctx, w = c.w, h = c.h;
     ctx.clearRect(0, 0, w, h);
     ctx.font = "12px 'Cascadia Code', Consolas, monospace";
@@ -966,34 +970,40 @@
       return;
     }
     var padL = 10, padR = 10, padT = 12, padB = 8;
-    var labelW = Math.min(230, Math.max(90, Math.floor(w * 0.3)));
-    var valueW = 92;
+    var colGap = columns > 1 ? 44 : 0;
+    var colW = (w - colGap * (columns - 1)) / columns;
+    var labelW = Math.min(230, Math.max(70, Math.floor(colW * 0.3)));
+    var valueW = 104;
     var barX = padL + labelW;
-    var barMax = Math.max(60, w - barX - valueW - padR);
+    var barMax = Math.max(50, colW - padL - labelW - valueW - padR);
     var maxVal = Math.max.apply(null, items.map(function (it) { return it.value || 0; }).concat([1]));
-    var rowH = Math.min(34, (h - padT - padB) / items.length);
     var barH = Math.max(8, Math.min(16, rowH - 12));
     items.forEach(function (it, idx) {
-      var cy = padT + idx * rowH + rowH / 2;
+      // 위에서 아래로 채우고 다음 열로 넘어간다(가로 2열).
+      var col = Math.floor(idx / rows);
+      var row = idx % rows;
+      var x0 = col * (colW + colGap);
+      var rowBarX = x0 + barX;
+      var cy = padT + row * rowH + rowH / 2;
       var label = String(it.label || "");
       ctx.fillStyle = "#8b98a9";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       while (label.length > 4 && ctx.measureText(label).width > labelW - 10) label = label.slice(0, -2) + "…";
-      ctx.fillText(label, padL, cy);
+      ctx.fillText(label, x0 + padL, cy);
       ctx.fillStyle = "rgba(139,152,169,0.14)";
-      roundRectPath(ctx, barX, cy - barH / 2, barMax, barH, 5);
+      roundRectPath(ctx, rowBarX, cy - barH / 2, barMax, barH, 5);
       ctx.fill();
       var bw = Math.max(2, barMax * Math.max(0, it.value || 0) / maxVal);
-      var grad = ctx.createLinearGradient(barX, 0, barX + barMax, 0);
+      var grad = ctx.createLinearGradient(rowBarX, 0, rowBarX + barMax, 0);
       grad.addColorStop(0, "#5c7bf0");
       grad.addColorStop(1, "#38d39f");
       ctx.fillStyle = grad;
-      roundRectPath(ctx, barX, cy - barH / 2, bw, barH, 5);
+      roundRectPath(ctx, rowBarX, cy - barH / 2, bw, barH, 5);
       ctx.fill();
       ctx.fillStyle = "#e6edf3";
-      ctx.textAlign = "left";
-      ctx.fillText(fmtSpeedText(it.value, unit), barX + barMax + 8, cy);
+      ctx.textAlign = "right";
+      ctx.fillText(fmtSpeedText(it.value, unit), x0 + colW - padR, cy);
     });
   }
 
@@ -1271,7 +1281,7 @@
     });
     if (!items.length) { $("multiChartWrap").hidden = true; return; }
     $("multiChartWrap").hidden = false;
-    drawSpeedBars($("multiSpeedChart"), items, "토큰/초");
+    drawSpeedBars($("multiSpeedChart"), items, "토큰/초", items.length > 1 ? 2 : 1);
   }
 
   async function runModelTest(model, item) {
