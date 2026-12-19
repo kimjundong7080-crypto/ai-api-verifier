@@ -1149,8 +1149,16 @@
     var badge = document.createElement("span");
     badge.className = "badge busy";
     badge.textContent = "대기 중…";
+    var runOne = document.createElement("button");
+    runOne.type = "button";
+    runOne.className = "btn tiny";
+    runOne.textContent = "테스트";
+    var headRight = document.createElement("div");
+    headRight.className = "row";
+    headRight.appendChild(badge);
+    headRight.appendChild(runOne);
     head.appendChild(name);
-    head.appendChild(badge);
+    head.appendChild(headRight);
 
     var pre = document.createElement("pre");
     pre.className = "output";
@@ -1187,11 +1195,18 @@
     item.appendChild(stats);
     $("multiResults").appendChild(item);
 
-    return {
-      setBusy: function () { badge.className = "badge busy"; badge.textContent = "실행 중…"; },
+    runOne.addEventListener("click", function () { runModelTest(model, itemApi); });
+
+    var itemApi = {
+      setBusy: function () {
+        badge.className = "badge busy";
+        badge.textContent = "실행 중…";
+        runOne.disabled = true;
+      },
       setOk: function (data) {
         badge.className = "badge ok";
         badge.textContent = "성공";
+        runOne.disabled = false;
         pre.textContent = data.text || "(빈 응답)";
         vLatency.textContent = fmtLatency(data.latency_ms);
         vIn.textContent = fmtNum(data.usage.prompt_tokens);
@@ -1202,10 +1217,50 @@
       setFail: function (message) {
         badge.className = "badge fail";
         badge.textContent = "실패";
+        runOne.disabled = false;
         errorBox.hidden = false;
         errorBox.textContent = message;
       }
     };
+    return itemApi;
+  }
+
+  var multiSpeed = {};
+
+  function renderMultiChart() {
+    var items = Object.keys(multiSpeed).map(function (model) {
+      return { label: model, value: multiSpeed[model] };
+    });
+    if (!items.length) { $("multiChartWrap").hidden = true; return; }
+    $("multiChartWrap").hidden = false;
+    drawSpeedBars($("multiSpeedChart"), items, "토큰/초");
+  }
+
+  async function runModelTest(model, item) {
+    var keyId = Number($("testKeySelect").value);
+    if (!keyId) { toast("먼저 API 키를 등록하세요.", true); showTab("keys"); return; }
+    var prompt = $("testPrompt").value;
+    if (!prompt.trim()) { toast("프롬프트를 입력하세요.", true); return; }
+    item.setBusy();
+    try {
+      var data = await api("/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          key_id: keyId,
+          prompt: prompt,
+          model: model,
+          max_tokens: Number($("testMaxTokens").value) || 512
+        })
+      });
+      item.setOk(data);
+      multiSpeed[model] = tokensPerSecond(data);
+      renderMultiChart();
+    } catch (err) {
+      item.setFail(err.message);
+    } finally {
+      loadHistory();
+    }
   }
 
   $("testForm").addEventListener("submit", async function (event) {
@@ -1240,7 +1295,7 @@
         $("multiCard").hidden = false;
         $("multiResults").innerHTML = "";
         $("multiChartWrap").hidden = true;
-        var speedItems = [];
+        multiSpeed = {};
         var items = models.map(function (m) { return createResultItem(m); });
         for (var i = 0; i < models.length; i++) {
           items[i].setBusy();
@@ -1251,9 +1306,8 @@
               body: JSON.stringify(Object.assign({}, basePayload, { model: models[i] }))
             });
             items[i].setOk(result);
-            speedItems.push({ label: models[i], value: tokensPerSecond(result) });
-            $("multiChartWrap").hidden = false;
-            drawSpeedBars($("multiSpeedChart"), speedItems, "토큰/초");
+            multiSpeed[models[i]] = tokensPerSecond(result);
+            renderMultiChart();
           } catch (err) {
             items[i].setFail(err.message);
           }
