@@ -279,6 +279,11 @@
             <span class="badge busy" id="freeLimitBadge" hidden></span>
           </div>
           <div class="meta-line" id="freeLimitNote" hidden></div>
+          <div class="error-box" id="freeQuotaWarn" hidden></div>
+          <div class="chart-wrap" id="freeRecommend" hidden>
+            <div class="chart-title">무료 한도가 적습니다 — 추천 모델 <span class="muted" id="freeRecommendNote"></span></div>
+            <div class="row" id="freeRecommendList" style="flex-wrap:wrap; gap:8px;"></div>
+          </div>
         </div>
         <label class="field" style="margin-top:12px;"><span>프롬프트</span>
           <textarea id="testPrompt" placeholder="예: 한 문장으로 자기소개 해줘." required>한 문장으로 자기소개 해줘.</textarea>
@@ -587,6 +592,15 @@
   }
 
   var freeLimitSeq = 0;
+  var lastFreeLimit = null;
+
+  function isFreeModel(model) {
+    return /:free$/.test(model) || model === "openrouter/free" || model.charAt(0) === "~";
+  }
+
+  function freeLowThreshold(q) {
+    return Math.max(5, Math.ceil((q.limit || 0) * 0.1));
+  }
 
   async function loadFreeLimit() {
     var badge = $("freeLimitBadge");
@@ -604,11 +618,14 @@
     try {
       var q = await api("/openrouter/free-limit?key_id=" + key.id);
       if (seq !== freeLimitSeq) return;
+      lastFreeLimit = q;
       badge.className = "badge " + (q.remaining > 0 ? "ok" : "fail");
       badge.textContent = "오늘 무료 남은 횟수 " + q.remaining + " / " + q.limit;
       note.hidden = false;
       note.textContent = "오늘 사용 " + q.used + "회 · 초기화 " + q.resets +
         " · 무료 모델에만 적용 · 크레딧을 10 이상 구매하면 하루 1000회";
+      if (q.remaining <= freeLowThreshold(q)) loadFreeRecommendations(q);
+      else $("freeRecommend").hidden = true;
     } catch (err) {
       if (seq !== freeLimitSeq) return;
       badge.className = "badge fail";
@@ -622,6 +639,84 @@
     var id = Number($("testKeySelect").value);
     return keys.filter(function (k) { return k.id === id; })[0] || null;
   }
+
+  function showFreeWarn(text) {
+    var box = $("freeQuotaWarn");
+    box.hidden = false;
+    box.textContent = text;
+  }
+
+  // 무료 모델을 호출하기 전에 남은 무료 횟수를 확인한다. 남은 횟수가 적으면 경고한다.
+  async function freeQuotaGate(models) {
+    $("freeQuotaWarn").hidden = true;
+    var key = selectedKey();
+    if (!key || key.provider !== "openrouter") return true;
+    var freeCount = models.filter(isFreeModel).length;
+    if (!freeCount) return true;
+    var q = lastFreeLimit;
+    if (!q) {
+      try {
+        q = await api("/openrouter/free-limit?key_id=" + key.id);
+        lastFreeLimit = q;
+      } catch (err) {
+        return true; // 한도를 확인하지 못해도 실행은 막지 않는다.
+      }
+    }
+    if (q.remaining === 0) {
+      showFreeWarn("오늘 무료 모델 횟수를 다 썼습니다. 무료 모델은 모두 같은 한도를 함께 쓰므로 다른 무료 모델로 바꿔도 해결되지 않습니다. " +
+        "유료 모델이나 내 provider 키(BYOK)를 쓰거나, " + q.resets + " 이후에 다시 실행하세요.");
+      toast("무료 한도가 없습니다. 실행하지 않았습니다.", true);
+      loadFreeRecommendations(q);
+      return false;
+    }
+    var low = q.remaining <= freeLowThreshold(q);
+    if (!low && q.remaining >= freeCount) return true;
+    var text = "오늘 무료 남은 횟수는 " + q.remaining + "회입니다. 이번 실행에서 무료 모델을 " +
+      freeCount + "번 호출합니다." + (q.remaining < freeCount ? " 남은 횟수가 부족해 일부 모델은 실패합니다." : "") +
+      "\n\n계속 실행할까요?";
+    if (!window.confirm(text)) return false;
+    loadFreeRecommendations(q);
+    return true;
+  }
+
+  async function loadFreeRecommendations(q) {
+    var wrap = $("freeRecommend");
+    var list = $("freeRecommendList");
+    try {
+      var catalog = await api("/openrouter/free-models");
+      var rows = await api("/history?limit=100");
+      var recent = {};
+      rows.forEach(function (r) {
+        if (r.success && isFreeModel(r.model)) recent[r.model] = r.created_at;
+      });
+      var freeIds = (catalog.models || []).map(function (m) { return m.id; }).filter(Boolean);
+      var recommended = freeIds.filter(function (id) { return recent[id]; })
+        .sort(function (a, b) { return (recent[b] || "").localeCompare(recent[a] || ""); });
+      var others = freeIds.filter(function (id) { return !recent[id]; });
+      var picks = recommended.concat(others).slice(0, 6);
+      if (!picks.length) { wrap.hidden = true; return; }
+      $("freeRecommendNote").textContent = "· 무료 한도는 모든 무료 모델이 함께 씁니다 · 최근 성공한 모델을 먼저 보여줍니다 · 누르면 첫 모델 칸에 넣습니다";
+      list.innerHTML = picks.map(function (id) {
+        var ok = !!recent[id];
+        return '<button class="btn tiny" type="button" data-model="' + esc(id) + '">' +
+          (ok ? '<span class="badge ok">최근 성공</span> ' : '') + esc(id) + "</button>";
+      }).join("");
+      wrap.hidden = false;
+    } catch (err) {
+      wrap.hidden = true;
+    }
+  }
+
+  $("freeRecommendList").addEventListener("click", function (event) {
+    var btn = event.target.closest("button[data-model]");
+    if (!btn) return;
+    var input = $("modelRows").querySelector("input");
+    if (!input) return;
+    input.value = btn.dataset.model;
+    lastModelProvider = selectedKey() ? selectedKey().provider : lastModelProvider;
+    toast("첫 모델 칸에 넣었습니다: " + btn.dataset.model);
+    scheduleSaveSettings();
+  });
 
   function updateModelRowButtons() {
     var rows = $("modelRows").querySelectorAll(".model-row");
@@ -1289,6 +1384,7 @@
     if (!keyId) { toast("먼저 API 키를 등록하세요.", true); showTab("keys"); return; }
     var prompt = $("testPrompt").value;
     if (!prompt.trim()) { toast("프롬프트를 입력하세요.", true); return; }
+    if (!(await freeQuotaGate([model]))) return;
     item.setBusy();
     try {
       var data = await api("/test", {
@@ -1334,6 +1430,8 @@
       toast("스트리밍은 모델을 1개만 입력했을 때 사용할 수 있습니다.", true);
       return;
     }
+
+    if (!(await freeQuotaGate(models))) return;
 
     runBtn.disabled = true;
     runBtn.textContent = "실행 중…";
