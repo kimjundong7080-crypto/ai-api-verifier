@@ -526,6 +526,57 @@ async def openrouter_free_models() -> dict:
     return {"models": models, "count": len(models)}
 
 
+@app.get("/openrouter/free-limit")
+async def openrouter_free_limit(
+    key_id: int = Query(..., ge=1), session: Session = Depends(get_session)
+) -> dict:
+    """선택한 OpenRouter 키의 오늘 무료 모델 사용량/한도/남은 횟수를 조회한다."""
+    record = _get_key(session, key_id)
+    if record.provider != "openrouter":
+        raise HTTPException(
+            status_code=400, detail="OpenRouter 키에서만 무료 한도를 볼 수 있습니다."
+        )
+    try:
+        raw_key = decrypt_key(record.encrypted_key)
+    except KeyDecryptionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base_url = (
+        record.base_url
+        or DEFAULT_BASE_URLS.get("openrouter")
+        or "https://openrouter.ai/api/v1"
+    ).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.get(
+                f"{base_url}/key",
+                headers={"Authorization": f"Bearer {raw_key}"},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"OpenRouter 연결 실패: {exc}"
+        ) from exc
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=400,
+            detail=f"무료 한도 조회 실패: HTTP {response.status_code}",
+        )
+    try:
+        data = response.json().get("data") or {}
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="무료 한도 응답을 해석하지 못했습니다."
+        ) from exc
+    quota = data.get("free_model_daily_requests") or {}
+    return {
+        "used": int(quota.get("used") or 0),
+        "limit": int(quota.get("limit") or 0),
+        "remaining": int(quota.get("remaining") or 0),
+        "is_free_tier": bool(data.get("is_free_tier")),
+        "resets": "매일 00:00 UTC (한국 시간 09:00)",
+        "key_label": record.label,
+    }
+
+
 @app.get("/openrouter/admin/status")
 def openrouter_admin_status(session: Session = Depends(get_session)) -> dict:
     return _admin_status(_admin_row(session))

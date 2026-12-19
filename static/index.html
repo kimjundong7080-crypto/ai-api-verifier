@@ -276,7 +276,9 @@
           <div class="row" style="margin-top:8px;">
             <button class="btn tiny" id="addModelBtn" type="button">+ 모델 추가</button>
             <button class="btn tiny" id="loadFreeModelsBtn" type="button" title="OpenRouter에서 무료 모델을 찾아 입력칸을 채웁니다. OpenRouter 키가 없고 관리자 키가 연결되어 있으면 테스트 키를 만들어 저장합니다.">무료 모델 불러오기</button>
+            <span class="badge busy" id="freeLimitBadge" hidden></span>
           </div>
+          <div class="meta-line" id="freeLimitNote" hidden></div>
         </div>
         <label class="field" style="margin-top:12px;"><span>프롬프트</span>
           <textarea id="testPrompt" placeholder="예: 한 문장으로 자기소개 해줘." required>한 문장으로 자기소개 해줘.</textarea>
@@ -521,6 +523,7 @@
     });
     if (name === "history") loadHistory();
     if (name === "admin") loadAdminStatus();
+    if (name === "test") loadFreeLimit();
     if (!skipSave) scheduleSaveSettings();
   }
 
@@ -580,6 +583,39 @@
     keys = await api("/keys");
     renderKeys();
     renderKeySelect();
+    loadFreeLimit();
+  }
+
+  var freeLimitSeq = 0;
+
+  async function loadFreeLimit() {
+    var badge = $("freeLimitBadge");
+    var note = $("freeLimitNote");
+    var key = selectedKey();
+    if (!key || key.provider !== "openrouter") {
+      badge.hidden = true;
+      note.hidden = true;
+      return;
+    }
+    var seq = ++freeLimitSeq;
+    badge.hidden = false;
+    badge.textContent = "무료 한도 확인 중…";
+    note.hidden = true;
+    try {
+      var q = await api("/openrouter/free-limit?key_id=" + key.id);
+      if (seq !== freeLimitSeq) return;
+      badge.className = "badge " + (q.remaining > 0 ? "ok" : "fail");
+      badge.textContent = "오늘 무료 남은 횟수 " + q.remaining + " / " + q.limit;
+      note.hidden = false;
+      note.textContent = "오늘 사용 " + q.used + "회 · 초기화 " + q.resets +
+        " · 무료 모델에만 적용 · 크레딧을 10 이상 구매하면 하루 1000회";
+    } catch (err) {
+      if (seq !== freeLimitSeq) return;
+      badge.className = "badge fail";
+      badge.textContent = "무료 한도를 볼 수 없습니다";
+      note.hidden = false;
+      note.textContent = err.message;
+    }
   }
 
   function selectedKey() {
@@ -728,6 +764,7 @@
       if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
       showTab("test");
       await saveSettingsNow();
+      loadFreeLimit();
       toast("무료 모델 " + models.length + "개로 테스트 입력을 준비했습니다.");
     } catch (err) {
       toast(err.message, true);
@@ -851,6 +888,7 @@
 
   $("testKeySelect").addEventListener("change", function () {
     applyModelsForProvider(true);
+    loadFreeLimit();
     scheduleSaveSettings();
   });
 
@@ -1260,6 +1298,7 @@
       item.setFail(err.message);
     } finally {
       loadHistory();
+      loadFreeLimit();
     }
   }
 
@@ -1348,6 +1387,7 @@
       runBtn.disabled = false;
       runBtn.textContent = "실행";
       loadHistory();
+      loadFreeLimit();
     }
   });
 

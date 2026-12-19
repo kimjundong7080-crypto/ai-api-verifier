@@ -54,6 +54,7 @@ export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 | GET | `/settings` | UI 설정 조회 (활성 탭·테스트 입력값·키 등록 폼) |
 | PUT | `/settings` | UI 설정 저장 (API 키 원문은 저장하지 않음) |
 | GET | `/openrouter/free-models` | OpenRouter 무료 모델 실시간 목록(10분 캐시) |
+| GET | `/openrouter/free-limit?key_id=N` | 선택한 OpenRouter 키의 오늘 무료 모델 사용/한도/남은 횟수 |
 | GET | `/openrouter/admin/status` | OpenRouter 관리자 키 연결 상태 |
 | PUT | `/openrouter/admin/key` | OpenRouter 관리자(Management) 키 검증 후 암호화 저장 |
 | DELETE | `/openrouter/admin/key` | 저장된 관리자 키 삭제 |
