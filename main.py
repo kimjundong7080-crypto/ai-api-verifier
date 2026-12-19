@@ -733,12 +733,19 @@ _FREE_DAILY_LIMIT_HINT = (
     "5크레딧 이상 충전하면 하루 1000회로 늘어납니다: https://openrouter.ai/settings/credits"
 )
 
+_UPSTREAM_LIMIT_HINT = (
+    "지금 이 모델을 서비스하는 업체(provider)가 잠시 요청을 막았습니다. "
+    "내 일일 한도와는 상관이 없습니다. 잠시 뒤 다시 실행하거나 다른 모델을 쓰세요. "
+    "OpenRouter 설정에서 내 provider 키(BYOK)를 넣으면 내 한도로 쓸 수 있습니다: "
+    "https://openrouter.ai/workspaces/default/byok"
+)
+
 
 async def _call_with_retry(
     provider: BaseProvider, prompt: str, model: str, max_tokens: int
 ):
     """일시적 429/502/503과 추론 모델의 빈 응답을 한 번씩 재시도한다."""
-    rate_delays = (2.0, 5.0)
+    rate_delays = (3.0, 8.0, 15.0)
     rate_attempts = 0
     empty_retried = False
     while True:
@@ -759,6 +766,15 @@ async def _call_with_retry(
                 await asyncio.sleep(rate_delays[rate_attempts])
                 rate_attempts += 1
                 continue
+            if exc.status_code == 429:
+                upstream = (
+                    "rate-limited upstream" in message
+                    or "provider returned error" in message
+                )
+                hint = _UPSTREAM_LIMIT_HINT if upstream else (
+                    "요청이 너무 많아 잠시 막혔습니다. 잠시 뒤 다시 실행하세요."
+                )
+                raise ProviderError(f"{hint} [원문] {exc}", exc.status_code) from exc
             raise
         # 추론 모델이 토큰 한도를 모두 추론에 쓰면 본문이 비어 돌아온다 → 한도를 2배로 늘려 1회 재시도
         if (
