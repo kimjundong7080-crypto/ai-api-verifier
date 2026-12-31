@@ -11,6 +11,7 @@ PROVIDER_LABELS: dict[str, str] = {
     "anthropic": "Anthropic",
     "gemini": "Gemini",
     "custom": "OpenAI 호환 (커스텀)",
+    "nvidia": "NVIDIA (NIM)",
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {
@@ -20,6 +21,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "custom": "",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
 }
 
 # 1M 토큰당 USD. 단가는 자주 바뀌므로 각 제공자 가격 페이지에서 주기적으로 확인할 것.
@@ -48,6 +50,7 @@ MODEL_CATALOG: dict[str, list[str]] = {
     provider: list(models.keys()) for provider, models in PRICING.items()
 }
 MODEL_CATALOG["custom"] = []
+MODEL_CATALOG["nvidia"] = []
 # OpenRouter 무료 모델 (2026-12-17 openrouter.ai/api/v1/models 무료 단가 + models?variant=free 기준)
 OPENROUTER_FREE_MODELS: list[str] = [
     "google/gemma-4-26b-a4b-it:free",
@@ -131,6 +134,8 @@ def _match(table: dict[str, dict[str, float]], model: str) -> Optional[dict[str,
 
 
 def find_rate(provider: str, model: str) -> Optional[dict[str, float]]:
+    if provider == "nvidia":
+        return {"in": 0.0, "out": 0.0}
     if provider == "openrouter" and (
         model.endswith(":free")
         or model in _OPENROUTER_ZERO_PRICE_MODELS
@@ -141,7 +146,7 @@ def find_rate(provider: str, model: str) -> Optional[dict[str, float]]:
         rate = _match(PRICING[provider], model)
         if rate:
             return rate
-    if provider in ("custom", "openrouter", "routerplus"):
+    if provider in ("custom", "openrouter", "routerplus", "nvidia"):
         # OpenRouter 등 "openai/gpt-4o" 처럼 접두사가 붙은 모델도 단가를 찾아준다.
         for table in PRICING.values():
             rate = _match(table, model)

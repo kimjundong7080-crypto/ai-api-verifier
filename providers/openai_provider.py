@@ -105,38 +105,65 @@ class OpenAIProvider(BaseProvider):
     async def stream(
         self, prompt: str, model: str, max_tokens: int = 512
     ) -> AsyncIterator[str]:
-        payload = {
+        base_payload = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
             "stream": True,
         }
-        async with httpx.AsyncClient(timeout=None) as client:
-            async with client.stream(
-                "POST",
-                f"{self._root}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            ) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    raise ProviderError(
-                        f"HTTP {response.status_code}: {self._error_detail(response)}",
-                        response.status_code,
-                    )
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    chunk = line[5:].strip()
-                    if not chunk or chunk == "[DONE]":
-                        if chunk == "[DONE]":
-                            break
-                        continue
-                    try:
-                        obj = json.loads(chunk)
-                    except ValueError:
-                        continue
-                    for choice in obj.get("choices") or []:
-                        delta = (choice.get("delta") or {}).get("content")
-                        if delta:
-                            yield delta
+        self.last_usage = None
+        variants = [
+            {**base_payload, "stream_options": {"include_usage": True}},
+            base_payload,
+        ]
+        last_error = None
+        streamed = False
+        for variant in variants:
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self._root}/chat/completions",
+                    headers=self._headers(),
+                    json=variant,
+                ) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        detail = self._error_detail(response)
+                        # 일부 릴레이는 stream_options를 거부한다. 두 번째 시도로 폴백한다.
+                        if variant is variants[0] and response.status_code == 400:
+                            last_error = detail
+                            continue
+                        raise ProviderError(
+                            f"HTTP {response.status_code}: {detail}",
+                            response.status_code,
+                        )
+                    include_usage = "stream_options" in variant
+                    streamed = True
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        chunk = line[5:].strip()
+                        if not chunk or chunk == "[DONE]":
+                            if chunk == "[DONE]":
+                                break
+                            continue
+                        try:
+                            obj = json.loads(chunk)
+                        except ValueError:
+                            continue
+                        usage = obj.get("usage")
+                        if isinstance(usage, dict):
+                            self.last_usage = Usage(
+                                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                                completion_tokens=int(usage.get("completion_tokens") or 0),
+                                model=obj.get("model") or model,
+                            )
+                        for choice in obj.get("choices") or []:
+                            delta = (choice.get("delta") or {}).get("content")
+                            if delta:
+                                yield delta
+                    return
+        if not streamed:
+            raise ProviderError(
+                f"HTTP 400: {last_error or '스트리밍 실패'}", 400
+            )

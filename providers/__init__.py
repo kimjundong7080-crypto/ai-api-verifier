@@ -11,6 +11,7 @@ from .openai_provider import OpenAIProvider
 from .routerplus_provider import ROUTERPLUS_BASE_URL, RouterPlusProvider
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
     "openai": OpenAIProvider,
@@ -19,6 +20,7 @@ PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
     "custom": OpenAIProvider,  # 커스텀은 OpenAI 호환으로 처리
+    "nvidia": OpenAIProvider,  # NVIDIA NIM (OpenAI 호환)
 }
 
 __all__ = [
@@ -41,4 +43,6 @@ def create_provider(
         base_url = OPENROUTER_BASE_URL
     if provider == "routerplus" and not base_url:
         base_url = ROUTERPLUS_BASE_URL
+    if provider == "nvidia" and not base_url:
+        base_url = NVIDIA_BASE_URL
     return cls(api_key, base_url)

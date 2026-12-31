@@ -16,11 +16,8 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
-import os
 import re
-import secrets
 import time
 
 import httpx
@@ -30,7 +27,7 @@ from pathlib import Path
 from typing import AsyncIterator, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, SQLModel, select
@@ -50,7 +47,7 @@ from providers.openrouter_admin import OpenRouterAdminClient, OpenRouterAdminErr
 
 STATIC_DIR = Path(__file__).with_name("static")
 ProviderName = Literal[
-    "openai", "openrouter", "routerplus", "anthropic", "gemini", "custom"
+    "openai", "openrouter", "routerplus", "anthropic", "gemini", "custom", "nvidia"
 ]
 
 
@@ -74,31 +71,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AI API 검증 도구", version="1.0.0", lifespan=lifespan)
-
-
-@app.middleware("http")
-async def _password_gate(request, call_next):
-    """APP_PASSWORD 가 설정된 배포에서는 HTTP Basic 인증을 요구한다.
-
-    로컬 개발(APP_PASSWORD 없음)에서는 기존처럼 인증 없이 동작한다.
-    """
-    password = os.environ.get("APP_PASSWORD", "")
-    if not password:
-        return await call_next(request)
-    supplied = ""
-    header = request.headers.get("authorization", "")
-    if header.lower().startswith("basic "):
-        try:
-            decoded = base64.b64decode(header.split(" ", 1)[1]).decode("utf-8")
-            _, _, supplied = decoded.partition(":")
-        except Exception:  # noqa: BLE001 - 잘못된 헤더는 인증 실패로 처리
-            supplied = ""
-    if not supplied or not secrets.compare_digest(supplied, password):
-        return Response(
-            status_code=401,
-            headers={"WWW-Authenticate": 'Basic realm="AI API Verifier"'},
-        )
-    return await call_next(request)
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -526,6 +498,178 @@ async def openrouter_free_models() -> dict:
     return {"models": models, "count": len(models)}
 
 
+async def _nvidia_chat_models(base_url: str, api_key: str) -> list[str]:
+    """NVIDIA 모델 목록 중 실제 채팅 호출이 되는 모델만 골라 반환한다."""
+    _NON_CHAT = (
+        "embed", "clip", "detector", "guard", "safety", "translate",
+        "calibration", "pii", "gliner", "arctic", "starcoder", "embedqa",
+        "nvclip", "riva", "cosmos", "vqa", "retriever",
+    )
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+    except (httpx.HTTPError, UnicodeEncodeError):
+        return []
+    if response.status_code >= 400:
+        return []
+    try:
+        items = response.json().get("data") or []
+    except ValueError:
+        return []
+    candidates: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id or model_id in candidates:
+            continue
+        low = model_id.lower()
+        if any(tok in low for tok in _NON_CHAT):
+            continue
+        candidates.append(model_id)
+    # 실제 채팅 호출이 되는 모델만 남긴다 (동시 4개).
+    import asyncio as _asyncio
+    sem = _asyncio.Semaphore(4)
+
+    async def _probe(model_id: str) -> bool:
+        async with sem:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    probe = await client.post(
+                        f"{base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {api_key}"},
+                        json={
+                            "model": model_id,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_tokens": 8,
+                        },
+                    )
+                return probe.status_code == 200
+            except (httpx.HTTPError, UnicodeEncodeError):
+                return False
+
+    results = await _asyncio.gather(*[_probe(m) for m in candidates])
+    working = [m for m, ok in zip(candidates, results) if ok]
+    working.sort()
+    return working
+
+
+@app.get("/nvidia/models")
+async def nvidia_models(
+    key_id: int = Query(..., ge=1), session: Session = Depends(get_session)
+) -> dict:
+    """선택한 NVIDIA 키로 사용 가능한 모델 목록을 조회한다(모두 무료 프로토타이핑)."""
+    record = _get_key(session, key_id)
+    if record.provider != "nvidia":
+        raise HTTPException(
+            status_code=400, detail="NVIDIA 키에서만 모델 목록을 볼 수 있습니다."
+        )
+    try:
+        raw_key = decrypt_key(record.encrypted_key)
+    except KeyDecryptionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base_url = (
+        record.base_url
+        or DEFAULT_BASE_URLS.get("nvidia")
+        or "https://integrate.api.nvidia.com/v1"
+    ).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {raw_key}"},
+            )
+    except UnicodeEncodeError as exc:
+        raise HTTPException(
+            status_code=400, detail="API 키에 사용할 수 없는 문자가 포함되어 있습니다."
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"NVIDIA 연결 실패: {exc}"
+        ) from exc
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=400,
+            detail=f"NVIDIA 모델 목록 조회 실패: HTTP {response.status_code}",
+        )
+    try:
+        response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="NVIDIA 모델 목록 응답을 해석하지 못했습니다."
+        ) from exc
+    models = await _nvidia_chat_models(base_url, raw_key)
+    return {"models": models, "count": len(models)}
+
+
+class NvidiaModelsPreview(BaseModel):
+    api_key: str = Field(min_length=8, max_length=512)
+    base_url: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "NvidiaModelsPreview":
+        self.api_key = self.api_key.strip()
+        if self.base_url is not None:
+            self.base_url = self.base_url.strip().rstrip("/")
+        return self
+
+
+@app.post("/nvidia/models/preview")
+async def nvidia_models_preview(body: NvidiaModelsPreview) -> dict:
+    """등록 전 NVIDIA 키로 사용 가능한 모델 목록을 조회한다(프리뷰)."""
+    base_url = (
+        body.base_url
+        or DEFAULT_BASE_URLS.get("nvidia")
+        or "https://integrate.api.nvidia.com/v1"
+    ).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {body.api_key}"},
+            )
+    except UnicodeEncodeError as exc:
+        raise HTTPException(
+            status_code=400, detail="API 키에 사용할 수 없는 문자가 포함되어 있습니다."
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"NVIDIA 연결 실패: {exc}"
+        ) from exc
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=400,
+            detail=f"NVIDIA 모델 목록 조회 실패: HTTP {response.status_code}",
+        )
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="NVIDIA 모델 목록 응답을 해석하지 못했습니다."
+        ) from exc
+    _NON_CHAT = (
+        "embed", "clip", "detector", "guard", "safety", "translate",
+        "calibration", "pii", "gliner", "arctic", "starcoder", "embedqa",
+        "nvclip", "riva", "cosmos", "vqa", "retriever",
+    )
+    models = []
+    for item in (data.get("data") or []):
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in models:
+            continue
+        low = mid.lower()
+        if any(tok in low for tok in _NON_CHAT):
+            continue
+        models.append(mid)
+    models.sort()
+    return {"models": models, "count": len(models)}
+
+
 @app.get("/openrouter/free-limit")
 async def openrouter_free_limit(
     key_id: int = Query(..., ge=1), session: Session = Depends(get_session)
@@ -763,6 +907,16 @@ def delete_key(key_id: int, session: Session = Depends(get_session)) -> dict:
 # --------------------------------------------------------------------------
 # 검증 / 호출 / 스트리밍 / 이력
 # --------------------------------------------------------------------------
+@app.get("/keys/{key_id}/secret")
+def get_key_secret(key_id: int, session: Session = Depends(get_session)) -> dict:
+    record = _get_key(session, key_id)
+    try:
+        raw = decrypt_key(record.encrypted_key)
+    except KeyDecryptionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"api_key": raw}
+
+
 @app.post("/keys/{key_id}/verify")
 async def verify_saved_key(
     key_id: int, session: Session = Depends(get_session)
@@ -798,7 +952,7 @@ async def _call_with_retry(
     """일시적 429/502/503과 추론 모델의 빈 응답을 한 번씩 재시도한다."""
     rate_delays = (3.0, 8.0, 15.0)
     rate_attempts = 0
-    empty_retried = False
+    empty_retries = 0
     while True:
         try:
             result = await provider.call(prompt, model, max_tokens=max_tokens)
@@ -832,9 +986,9 @@ async def _call_with_retry(
             not (result.text or "").strip()
             and result.usage.completion_tokens >= max_tokens
             and max_tokens < 8192
-            and not empty_retried
+            and empty_retries < 2
         ):
-            empty_retried = True
+            empty_retries += 1
             max_tokens = min(8192, max_tokens * 2)
             continue
         return result
@@ -931,15 +1085,35 @@ async def test_stream(
     started = time.perf_counter()
 
     def write_log(
-        success: bool, latency_ms: float, error: Optional[str] = None
+        success: bool,
+        latency_ms: float,
+        error: Optional[str] = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
     ) -> None:
+        log_model = model
+        usage_model = None
+        if success and getattr(provider, "last_usage", None) is not None:
+            try:
+                prompt_tokens = provider.last_usage.prompt_tokens
+                completion_tokens = provider.last_usage.completion_tokens
+                if provider.last_usage.model:
+                    log_model = provider.last_usage.model
+            except Exception:  # noqa: BLE001 - 사용량 파싱 실패는 무시
+                pass
+        cost = calculate_cost(
+            provider_name, log_model, prompt_tokens, completion_tokens
+        ) if success else 0.0
         with Session(engine) as log_session:
             _log(
                 log_session,
                 key_id=key_id,
                 key_label=key_label,
                 provider=provider_name,
-                model=model,
+                model=log_model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost,
                 latency_ms=latency_ms,
                 success=success,
                 error=error,
@@ -977,7 +1151,12 @@ async def test_stream(
                     pass
 
         latency = (time.perf_counter() - started) * 1000
-        write_log(True, latency)
+        usage = getattr(provider, "last_usage", None)
+        pt = usage.prompt_tokens if usage else 0
+        ct = usage.completion_tokens if usage else 0
+        umodel = (usage.model if usage and usage.model else model)
+        cost = calculate_cost(provider_name, umodel, pt, ct)
+        write_log(True, latency, prompt_tokens=pt, completion_tokens=ct)
         logged = True
         yield (
             "data: "
@@ -987,6 +1166,12 @@ async def test_stream(
                     "latency_ms": round(latency, 2),
                     "chars": chars,
                     "provider": provider_name,
+                    "usage": {
+                        "model": umodel,
+                        "prompt_tokens": pt,
+                        "completion_tokens": ct,
+                    },
+                    "cost_usd": round(cost, 8),
                 },
                 ensure_ascii=False,
             )

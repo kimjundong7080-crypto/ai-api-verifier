@@ -9,12 +9,12 @@
 <link rel="apple-touch-icon" href="/static/favicon.png">
 <style>
   :root {
-    --bg: #0d1117;
-    --panel: #161b22;
-    --panel-2: #1c2330;
-    --border: #2a3342;
-    --text: #e6edf3;
-    --muted: #8b98a9;
+    --bg: #1a2233;
+    --panel: #232c40;
+    --panel-2: #2a3449;
+    --border: #3a4660;
+    --text: #f5f7fa;
+    --muted: #b8c2d0;
     --accent: #6c8cff;
     --accent-soft: rgba(108, 140, 255, 0.14);
     --ok: #38d39f;
@@ -31,12 +31,13 @@
       var(--bg);
     color: var(--text);
     font-family: "Pretendard", "Malgun Gothic", "Segoe UI", system-ui, -apple-system, sans-serif;
-    font-size: 14px;
-    line-height: 1.55;
+    font-size: 15px;
+    line-height: 1.6;
+    font-weight: 500;
     min-height: 100vh;
   }
   .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
-  header { padding: 32px 0 18px; border-bottom: 1px solid var(--border); background: rgba(13,17,23,0.55); backdrop-filter: blur(6px); }
+  header { padding: 32px 0 18px; border-bottom: 1px solid var(--border); background: rgba(26,34,51,0.6); backdrop-filter: blur(6px); }
   header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   h1 { font-size: 21px; margin: 0; letter-spacing: -0.01em; }
   .sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
@@ -69,7 +70,7 @@
   label.field { display: block; }
   label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
   input, select, textarea {
-    width: 100%; background: #0b1017; color: var(--text);
+    width: 100%; background: #1a2233; color: var(--text);
     border: 1px solid var(--border); border-radius: 9px;
     padding: 9px 11px; font: inherit; font-size: 13.5px;
     transition: border-color 0.15s, box-shadow 0.15s;
@@ -148,7 +149,7 @@
   .actions { white-space: nowrap; display: flex; gap: 6px; }
   .output {
     min-height: 130px; max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word;
-    background: #0b1017; border: 1px solid var(--border); border-radius: 10px;
+    background: #1a2233; border: 1px solid var(--border); border-radius: 10px;
     padding: 14px; font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
     font-size: 12.5px; line-height: 1.65; margin: 0;
   }
@@ -168,7 +169,7 @@
   .error-box[hidden] { display: none; }
   .toast {
     position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
-    background: #222c3c; border: 1px solid var(--border); color: var(--text);
+    background: #2a3449; border: 1px solid var(--border); color: var(--text);
     padding: 11px 18px; border-radius: 10px; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.45);
     opacity: 0; pointer-events: none; transition: 0.2s; z-index: 50; max-width: calc(100% - 40px);
   }
@@ -216,6 +217,7 @@
               <option value="routerplus">RouterPlus</option>
               <option value="anthropic">Anthropic</option>
               <option value="gemini">Gemini</option>
+              <option value="nvidia">NVIDIA (NIM)</option>
               <option value="custom">OpenAI 호환 (커스텀)</option>
             </select>
           </label>
@@ -292,6 +294,8 @@
           <label class="check"><input id="testStream" type="checkbox"> 스트리밍(SSE)으로 받기</label>
           <div class="row">
             <button class="btn" id="saveSettingsBtn" type="button">설정 저장</button>
+            <button class="btn" id="stopBtn" type="button" disabled>중지</button>
+            <button class="btn" id="runFreeBtn" type="button">무료 모델만 테스트</button>
             <button class="btn primary" id="runBtn" type="submit">실행</button>
           </div>
         </div>
@@ -557,6 +561,7 @@
           "<td>" + defaultCell + "</td>" +
           '<td class="muted small">' + esc(fmtDate(k.created_at)) + "</td>" +
           '<td class="actions">' +
+            '<button class="btn tiny" data-action="copy" type="button">복사</button>' +
             '<button class="btn tiny" data-action="verify" type="button">검증</button>' +
             '<button class="btn tiny danger" data-action="delete" type="button">삭제</button>' +
           "</td>" +
@@ -868,16 +873,81 @@
     }
   }
 
-  $("loadFreeModelsBtn").addEventListener("click", prepareFreeModels);
+  async function prepareNvidiaModels() {
+    var btn = $("loadFreeModelsBtn");
+    btn.disabled = true;
+    try {
+      var key = selectedKey();
+      if (!key || key.provider !== "nvidia") {
+        toast("NVIDIA 키를 먼저 등록하고 선택하세요.", true);
+        return;
+      }
+      var data = await api("/nvidia/models?key_id=" + key.id);
+      var models = (data.models || []).filter(Boolean);
+      if (!models.length) {
+        toast("NVIDIA에서 사용 가능한 모델을 찾지 못했습니다.", true);
+        return;
+      }
+      lastModelProvider = null;
+      applyModelsForProvider(false);
+      var chunks = [];
+      for (var i = 0; i < models.length; i += 5) {
+        chunks.push(models.slice(i, i + 5).join(", "));
+      }
+      resetModelRows(chunks[0]);
+      for (var j = 1; j < chunks.length; j++) addModelRow(chunks[j]);
+      applyModelsForProvider(false);
+      $("testStream").checked = false;
+      if (Number($("testMaxTokens").value) < 1024) $("testMaxTokens").value = 1024;
+      if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
+      showTab("test");
+      await saveSettingsNow();
+      toast("NVIDIA 모델 " + models.length + "개로 테스트 입력을 준비했습니다.");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  $("loadFreeModelsBtn").addEventListener("click", function () {
+    var key = selectedKey();
+    if (key && key.provider === "nvidia") prepareNvidiaModels();
+    else prepareFreeModels();
+  });
+
+  $("stopBtn").addEventListener("click", function () {
+    stopRequested = true;
+    this.disabled = true;
+    toast("테스트 중지를 요청했습니다.");
+  });
+
+  $("runFreeBtn").addEventListener("click", async function () {
+    var key = selectedKey();
+    if (!key) { toast("먼저 API 키를 등록하고 선택하세요.", true); showTab("keys"); return; }
+    this.disabled = true;
+    try {
+      if (key.provider === "nvidia") await prepareNvidiaModels();
+      else await prepareFreeModels();
+      // 준비가 끝나면 자동으로 테스트를 실행한다.
+      $("testForm").requestSubmit();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      this.disabled = false;
+    }
+  });
 
   function updateKeyFormForProvider() {
     var provider = $("keyProvider").value;
-    var showBaseUrl = provider === "custom" || provider === "openrouter" || provider === "routerplus";
+    var showBaseUrl = provider === "custom" || provider === "openrouter" || provider === "routerplus" || provider === "nvidia";
     $("baseUrlRow").style.display = showBaseUrl ? "grid" : "none";
     if (provider === "openrouter") {
       $("keyBaseUrl").value = defaultBaseUrls.openrouter || "https://openrouter.ai/api/v1";
     } else if (provider === "routerplus") {
       $("keyBaseUrl").value = defaultBaseUrls.routerplus || "https://api.routerplus.com/v1";
+    } else if (provider === "nvidia") {
+      $("keyBaseUrl").value = defaultBaseUrls.nvidia || "https://integrate.api.nvidia.com/v1";
     } else {
       $("keyBaseUrl").value = "";
     }
@@ -890,9 +960,43 @@
       : (models[0] || "예: openai/gpt-4o-mini");
   }
 
+  var nvidiaPreviewTimer = null;
+  async function loadNvidiaKeyModels() {
+    if ($("keyProvider").value !== "nvidia") return;
+    var key = $("keyRaw").value.trim();
+    if (key.length < 8) return;
+    var baseUrl = $("keyBaseUrl").value.trim();
+    try {
+      var data = await api("/nvidia/models/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: key, base_url: baseUrl || null })
+      });
+      var models = (data.models || []).filter(Boolean);
+      $("keyModelList").innerHTML = models.map(function (m) {
+        return '<option value="' + esc(m) + '"></option>';
+      }).join("");
+      if (!$("keyModel").value.trim() && models.length) $("keyModel").value = models[0];
+    } catch (err) {
+      // 실패해도 등록을 막지 않는다.
+    }
+  }
+  $("keyRaw").addEventListener("input", function () {
+    if ($("keyProvider").value !== "nvidia") return;
+    clearTimeout(nvidiaPreviewTimer);
+    nvidiaPreviewTimer = setTimeout(loadNvidiaKeyModels, 400);
+  });
+  $("keyBaseUrl").addEventListener("change", function () {
+    if ($("keyProvider").value === "nvidia") loadNvidiaKeyModels();
+  });
+
   $("keyProvider").addEventListener("change", function () {
     updateKeyFormForProvider();
     if (this.value === "openrouter" || this.value === "routerplus" || this.value === "custom") $("keyBaseUrl").focus();
+    if (this.value === "nvidia") {
+      updateKeyFormForProvider();
+      loadNvidiaKeyModels();
+    }
     scheduleSaveSettings();
   });
 
@@ -967,6 +1071,24 @@
         });
         toast("기본 키로 지정했습니다.");
         await loadKeys();
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+
+    if (action === "copy") {
+      try {
+        var secret = await api("/keys/" + id + "/secret");
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(secret.api_key);
+        } else {
+          var ta = document.createElement("textarea");
+          ta.value = secret.api_key;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        toast("API 키를 클립보드에 복사했습니다.");
       } catch (err) { toast(err.message, true); }
       return;
     }
@@ -1237,6 +1359,7 @@
 
     try {
       while (true) {
+        if (stopRequested) { reader.cancel(); break; }
         var chunk = await reader.read();
         if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
@@ -1263,11 +1386,20 @@
               var chars = event.chars || totalChars;
               var secs = (event.latency_ms || 0) / 1000;
               var avgSpeed = secs > 0 ? chars / secs : 0;
+              var u = event.usage || {};
+              var pt = u.prompt_tokens != null ? u.prompt_tokens : null;
+              var ct = u.completion_tokens != null ? u.completion_tokens : null;
+              var cost = (event.cost_usd != null) ? event.cost_usd : null;
+              var priced = (ct != null);
               drawSpeedLine(chart, samples);
-              setStats(event.latency_ms, null, null, null, undefined, fmtSpeedText(avgSpeed, "문자/초"));
+              setStats(event.latency_ms, pt, ct, cost, priced, fmtSpeedText(avgSpeed, "문자/초"));
               $("speedChartNote").textContent = "· 평균 " + fmtSpeedText(avgSpeed, "문자/초") + " · 총 " + fmtNum(chars) + "자";
-              $("testMeta").textContent = payload.model + " · 스트리밍 · " + fmtNum(chars) + "자 " +
-                "(스트리밍 응답은 토큰 사용량이 제공되지 않아 비용이 집계되지 않습니다)";
+              if (pt != null && ct != null) {
+                $("testMeta").textContent = payload.model + " · 스트리밍 · " + fmtNum(chars) + "자 · 토큰 " + fmtNum(pt) + "/" + fmtNum(ct);
+              } else {
+                $("testMeta").textContent = payload.model + " · 스트리밍 · " + fmtNum(chars) + "자 " +
+                  "(토큰 사용량이 제공되지 않아 비용이 집계되지 않습니다)";
+              }
             }
           }
         }
@@ -1369,6 +1501,7 @@
   }
 
   var multiSpeed = {};
+  var stopRequested = false;
 
   function renderMultiChart() {
     var items = Object.keys(multiSpeed).map(function (model) {
@@ -1424,6 +1557,7 @@
     };
     var stream = $("testStream").checked;
     var runBtn = $("runBtn");
+    var stopBtn = $("stopBtn");
     var output = $("output");
 
     if (models.length > 1 && stream) {
@@ -1433,8 +1567,10 @@
 
     if (!(await freeQuotaGate(models))) return;
 
+    stopRequested = false;
     runBtn.disabled = true;
     runBtn.textContent = "실행 중…";
+    stopBtn.disabled = false;
 
     try {
       if (models.length > 1) {
@@ -1445,6 +1581,7 @@
         multiSpeed = {};
         var items = models.map(function (m) { return createResultItem(m); });
         for (var i = 0; i < models.length; i++) {
+          if (stopRequested) { toast("테스트를 중지했습니다."); break; }
           items[i].setBusy();
           try {
             var result = await api("/test", {
@@ -1494,6 +1631,7 @@
     } finally {
       runBtn.disabled = false;
       runBtn.textContent = "실행";
+      stopBtn.disabled = true;
       loadHistory();
       loadFreeLimit();
     }
