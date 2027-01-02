@@ -46,6 +46,26 @@ PRICING: dict[str, dict[str, dict[str, float]]] = {
     },
 }
 
+# 모델별 최대 출력 토큰(정적 보조표). 제공자 API가 알려주지 않을 때만 쓴다.
+MAX_OUTPUT_TOKENS: dict[str, int] = {
+    "gpt-4o": 16384,
+    "gpt-4o-mini": 16384,
+    "gpt-4.1": 32768,
+    "gpt-4.1-mini": 32768,
+    "gpt-4.1-nano": 32768,
+    "o4-mini": 100000,
+    "claude-sonnet-4-20250514": 64000,
+    "claude-opus-4-20250514": 32000,
+    "claude-3-5-haiku-20241022": 8192,
+    "gemini-2.5-flash": 65536,
+    "gemini-2.5-pro": 65536,
+    "gemini-2.0-flash": 8192,
+    "deepseek-chat": 8192,
+    "deepseek-v4.1-flash": 8192,
+    "llama-3.3-70b-instruct": 8192,
+}
+
+
 MODEL_CATALOG: dict[str, list[str]] = {
     provider: list(models.keys()) for provider, models in PRICING.items()
 }
@@ -152,6 +172,24 @@ def find_rate(provider: str, model: str) -> Optional[dict[str, float]]:
             rate = _match(table, model)
             if rate:
                 return rate
+    return None
+
+
+def find_max_output_tokens(provider: str, model: str) -> Optional[int]:
+    """정적 표에서 모델의 최대 출력 토큰을 찾는다. 없으면 None."""
+    short = model.rsplit("/", 1)[-1]
+    candidates = (model, short) if short != model else (model,)
+    for candidate in candidates:
+        if candidate in MAX_OUTPUT_TOKENS:
+            return MAX_OUTPUT_TOKENS[candidate]
+    for candidate in candidates:
+        matches = [
+            (name, limit)
+            for name, limit in MAX_OUTPUT_TOKENS.items()
+            if candidate.startswith(name)
+        ]
+        if matches:
+            return max(matches, key=lambda item: len(item[0]))[1]
     return None
 
 

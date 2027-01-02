@@ -271,6 +271,7 @@
             <input id="testMaxTokens" type="number" min="16" max="8192" step="16" value="512">
           </label>
         </div>
+        <div class="meta-line" id="maxTokensHint" hidden></div>
         <div style="margin-top:12px;">
           <div class="field-label">모델 <span class="muted">(쉼표로 구분하거나 입력칸을 추가해 여러 개를 순차적으로 테스트할 수 있습니다)</span></div>
           <div id="modelRows"></div>
@@ -645,6 +646,48 @@
     return keys.filter(function (k) { return k.id === id; })[0] || null;
   }
 
+  var maxTokensSeq = 0;
+
+  // 모델명이 바뀌면 그 모델의 최대 출력 토큰을 불러와 입력칸을 자동으로 채운다.
+  async function autoMaxTokens() {
+    var key = selectedKey();
+    var hint = $("maxTokensHint");
+    var models = getTestModels();
+    if (!key || !models.length) { hint.hidden = true; return; }
+    var seq = ++maxTokensSeq;
+    var results = await Promise.all(models.map(async function (m) {
+      try {
+        var r = await api("/model-limit?key_id=" + key.id + "&model=" + encodeURIComponent(m));
+        return { model: m, limit: r.applied || 0, raw: r.max_output_tokens || 0 };
+      } catch (err) {
+        return { model: m, limit: 0, raw: 0 };
+      }
+    }));
+    if (seq !== maxTokensSeq) return;
+    var known = results.filter(function (x) { return x.limit > 0; });
+    if (!known.length) {
+      var current = Number($("testMaxTokens").value) || 1024;
+      if (current < 1024) current = 1024;
+      $("testMaxTokens").value = Math.min(current, 8192);
+      hint.hidden = false;
+      hint.textContent = "이 모델의 최대 출력 토큰을 알 수 없어 현재 값 " + $("testMaxTokens").value + "을 유지합니다.";
+      scheduleSaveSettings();
+      return;
+    }
+    var lowest = Math.min.apply(null, known.map(function (x) { return x.limit; }));
+    lowest = Math.max(16, Math.floor(lowest / 16) * 16);
+    $("testMaxTokens").value = lowest;
+    var parts = known.map(function (x) {
+      var detail = x.raw > x.limit ? x.raw + " (도구 상한 " + x.limit + ")" : String(x.raw);
+      return x.model + " " + detail;
+    });
+    var unknown = results.length - known.length;
+    hint.hidden = false;
+    hint.textContent = "모델 최대 출력에 맞춰 자동 입력: " + lowest + "토큰 · " + parts.join(" · ") +
+      (unknown > 0 ? " · 모델별 한도를 모르는 모델 " + unknown + "개에도 이 값을 씁니다" : "");
+    scheduleSaveSettings();
+  }
+
   function showFreeWarn(text) {
     var box = $("freeQuotaWarn");
     box.hidden = false;
@@ -720,6 +763,7 @@
     input.value = btn.dataset.model;
     lastModelProvider = selectedKey() ? selectedKey().provider : lastModelProvider;
     toast("첫 모델 칸에 넣었습니다: " + btn.dataset.model);
+    autoMaxTokens();
     scheduleSaveSettings();
   });
 
@@ -741,6 +785,7 @@
     input.placeholder = "모델명, 모델명2";
     input.value = value || "";
     input.addEventListener("input", scheduleSaveSettings);
+    input.addEventListener("change", function () { autoMaxTokens(); });
     var btn = document.createElement("button");
     btn.className = "btn tiny danger";
     btn.type = "button";
@@ -749,6 +794,7 @@
     btn.addEventListener("click", function () {
       row.remove();
       updateModelRowButtons();
+      autoMaxTokens();
       scheduleSaveSettings();
     });
     row.appendChild(input);
@@ -859,7 +905,8 @@
       for (var j = 1; j < chunks.length; j++) addModelRow(chunks[j]);
       applyModelsForProvider(false);
       $("testStream").checked = false;
-      // 추론 모델이 빈 응답을 내지 않도록 최대 출력 토큰을 최소 1024로 맞춘다.
+      // 모델별 최대 출력 토큰을 불러와 자동으로 채운다(알 수 없으면 최소 1024).
+      await autoMaxTokens();
       if (Number($("testMaxTokens").value) < 1024) $("testMaxTokens").value = 1024;
       if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
       showTab("test");
@@ -898,6 +945,7 @@
       for (var j = 1; j < chunks.length; j++) addModelRow(chunks[j]);
       applyModelsForProvider(false);
       $("testStream").checked = false;
+      await autoMaxTokens();
       if (Number($("testMaxTokens").value) < 1024) $("testMaxTokens").value = 1024;
       if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
       showTab("test");
@@ -1106,6 +1154,7 @@
   $("testKeySelect").addEventListener("change", function () {
     applyModelsForProvider(true);
     loadFreeLimit();
+    autoMaxTokens();
     scheduleSaveSettings();
   });
 
@@ -1936,6 +1985,7 @@
       resetModelRows(t.models[0]);
       for (var i = 1; i < t.models.length; i++) addModelRow(t.models[i]);
       applyModelsForProvider(false);
+      autoMaxTokens();
     }
     showTab(saved.active_tab || "keys", true);
   }

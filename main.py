@@ -40,6 +40,7 @@ from pricing import (
     MODEL_CATALOG,
     PROVIDER_LABELS,
     calculate_cost,
+    find_max_output_tokens,
     find_rate,
 )
 from providers import BaseProvider, ProviderError, create_provider
@@ -496,6 +497,100 @@ async def _load_openrouter_free_models() -> list[dict]:
 async def openrouter_free_models() -> dict:
     models = await _load_openrouter_free_models()
     return {"models": models, "count": len(models)}
+
+
+_OR_MODEL_LIMITS_CACHE: dict[str, int] = {}
+_OR_MODEL_LIMITS_EXPIRES: float = 0.0
+
+
+async def _load_openrouter_model_limits() -> dict[str, int]:
+    """OpenRouter 공개 모델 목록에서 모델별 최대 출력 토큰(max_completion_tokens)을 모은다."""
+    global _OR_MODEL_LIMITS_CACHE, _OR_MODEL_LIMITS_EXPIRES
+    now = time.monotonic()
+    if _OR_MODEL_LIMITS_CACHE and now < _OR_MODEL_LIMITS_EXPIRES:
+        return _OR_MODEL_LIMITS_CACHE
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(
+            _OPENROUTER_MODELS_URL,
+            headers={"User-Agent": "ai-api-verifier/1.0"},
+        )
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenRouter 모델 목록 오류: HTTP {response.status_code}",
+        )
+    limits: dict[str, int] = {}
+    for item in response.json().get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "")
+        top = item.get("top_provider") or {}
+        value = top.get("max_completion_tokens")
+        if model_id and isinstance(value, (int, float)) and value > 0:
+            limits[model_id] = int(value)
+    _OR_MODEL_LIMITS_CACHE = limits
+    _OR_MODEL_LIMITS_EXPIRES = now + _FREE_MODELS_TTL
+    return limits
+
+
+_TOOL_MAX_OUTPUT_CAP = 8192  # UI·서버가 받는 max_tokens 상한
+
+
+@app.get("/model-limit")
+async def model_limit(
+    key_id: int = Query(..., ge=1),
+    model: str = Query(..., min_length=1, max_length=200),
+    session: Session = Depends(get_session),
+) -> dict:
+    """선택한 모델의 최대 출력 토큰을 찾는다. UI가 최대 출력 토큰 입력칸을 자동으로 채운다."""
+    record = _get_key(session, key_id)
+    model = model.strip()
+    limit: Optional[int] = None
+    source: Optional[str] = None
+    if record.provider == "openrouter":
+        try:
+            limits = await _load_openrouter_model_limits()
+            value = limits.get(model)
+            if value:
+                limit = value
+                source = "provider_api"
+        except (HTTPException, httpx.HTTPError, ValueError):
+            limit = None
+    elif record.provider == "gemini":
+        try:
+            raw_key = decrypt_key(record.encrypted_key)
+        except KeyDecryptionError:
+            raw_key = ""
+        if raw_key:
+            base_url = (
+                record.base_url
+                or DEFAULT_BASE_URLS.get("gemini")
+                or "https://generativelanguage.googleapis.com/v1beta"
+            ).rstrip("/")
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    response = await client.get(
+                        f"{base_url}/models/{model}",
+                        headers={"x-goog-api-key": raw_key},
+                    )
+                if response.status_code < 400:
+                    value = response.json().get("outputTokenLimit")
+                    if isinstance(value, (int, float)) and value > 0:
+                        limit = int(value)
+                        source = "provider_api"
+            except (httpx.HTTPError, ValueError, UnicodeEncodeError):
+                limit = None
+    if not limit:
+        limit = find_max_output_tokens(record.provider, model)
+        if limit:
+            source = "static"
+    return {
+        "model": model,
+        "max_output_tokens": limit,
+        "applied": min(limit, _TOOL_MAX_OUTPUT_CAP) if limit else None,
+        "cap": _TOOL_MAX_OUTPUT_CAP,
+        "source": source,
+    }
 
 
 async def _nvidia_chat_models(base_url: str, api_key: str) -> list[str]:
