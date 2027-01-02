@@ -1639,13 +1639,19 @@
 
     runOne.addEventListener("click", function () { runModelTest(model, itemApi); });
 
+    var stopTimer = null;
     var itemApi = {
       setBusy: function () {
+        if (stopTimer) stopTimer();
         badge.className = "badge busy";
         badge.textContent = "실행 중…";
         runOne.disabled = true;
+        stopTimer = startElapsedTimer(function (t) {
+          badge.textContent = "실행 중… " + t + "초";
+        });
       },
       setOk: function (data) {
+        if (stopTimer) { stopTimer(); stopTimer = null; }
         badge.className = "badge ok";
         badge.textContent = "성공";
         runOne.disabled = false;
@@ -1657,6 +1663,7 @@
         vSpeed.textContent = fmtSpeedText(tokensPerSecond(data), "토큰/초");
       },
       setFail: function (message) {
+        if (stopTimer) { stopTimer(); stopTimer = null; }
         badge.className = "badge fail";
         badge.textContent = "실패";
         runOne.disabled = false;
@@ -1665,6 +1672,16 @@
       }
     };
     return itemApi;
+  }
+
+  // 테스트가 끝날 때까지 경과 시간(초)을 콜백으로 알려 주는 타이머.
+  function startElapsedTimer(callback) {
+    var started = Date.now();
+    callback("0.0");
+    var id = setInterval(function () {
+      callback(((Date.now() - started) / 1000).toFixed(1));
+    }, 100);
+    return function () { clearInterval(id); };
   }
 
   var multiSpeed = {};
@@ -1725,11 +1742,18 @@
     });
     var item = createResultItem(model);
     var btn = row.querySelector(".model-test-btn");
-    if (btn) btn.disabled = true;
+    var stopBtnTimer = null;
+    if (btn) {
+      btn.disabled = true;
+      stopBtnTimer = startElapsedTimer(function (t) {
+        btn.textContent = "테스트 중 " + t + "초";
+      });
+    }
     try {
       await runModelTest(model, item, rowMaxTokens(row), true);
     } finally {
-      if (btn) btn.disabled = false;
+      if (stopBtnTimer) stopBtnTimer();
+      if (btn) { btn.disabled = false; btn.textContent = "테스트"; }
     }
   }
 
@@ -1762,6 +1786,9 @@
     runBtn.disabled = true;
     runBtn.textContent = "실행 중…";
     stopBtn.disabled = false;
+    var stopRunTimer = startElapsedTimer(function (t) {
+      runBtn.textContent = "실행 중… " + t + "초";
+    });
 
     try {
       if (models.length > 1) {
@@ -1820,6 +1847,7 @@
         }
       }
     } finally {
+      stopRunTimer();
       runBtn.disabled = false;
       runBtn.textContent = "실행";
       stopBtn.disabled = true;
