@@ -299,6 +299,7 @@
           <div class="row" style="margin-top:8px;">
             <button class="btn tiny" id="addModelBtn" type="button">+ 모델 추가</button>
             <button class="btn tiny" id="loadFreeModelsBtn" type="button" title="OpenRouter에서 무료 모델을 찾아 입력칸을 채웁니다. OpenRouter 키가 없고 관리자 키가 연결되어 있으면 테스트 키를 만들어 저장합니다.">무료 모델 불러오기</button>
+            <button class="btn tiny" id="codingTestBtn" type="button" title="OpenRouter 무료 모델 중 코딩 모델을 찾아 간단한 코딩 문제를 자동으로 테스트합니다.">코딩 테스트</button>
             <span class="badge busy" id="freeLimitBadge" hidden></span>
           </div>
           <div class="meta-line" id="freeLimitNote" hidden></div>
@@ -1077,6 +1078,88 @@
     }
   }
 
+  var CODING_TEST_PROMPT = "Python으로 두 정수를 더하는 함수 add(a, b)를 작성하세요. 설명 없이 코드 블록만 출력하세요.";
+
+  function checkCodingAnswer(text) {
+    var t = String(text || "");
+    var hasDef = /def\s+add\s*\(\s*a\s*,\s*b\s*\)/.test(t);
+    var hasReturn = /return\s+(a\s*\+\s*b|b\s*\+\s*a)\b/.test(t);
+    return hasDef && hasReturn;
+  }
+
+  // 무료 모델 중 코딩 모델을 찾아 표에 넣고, 간단한 코딩 문제로 자동 채점한다.
+  async function runCodingTest() {
+    var btn = $("codingTestBtn");
+    btn.disabled = true;
+    var runBtn = $("runBtn");
+    var stopBtn = $("stopBtn");
+    var stopTimer = null;
+    try {
+      var data = await api("/openrouter/coding-models");
+      var models = (data.models || []).map(function (m) { return m.id; }).filter(Boolean);
+      if (!models.length) {
+        toast("무료 모델 중에 코딩 모델이 없습니다.", true);
+        return;
+      }
+      var orKey = keys.filter(function (k) { return k.provider === "openrouter"; })[0];
+      if (!orKey) {
+        toast("OpenRouter 키를 먼저 등록하고 선택하세요.", true);
+        showTab("keys");
+        return;
+      }
+      $("testKeySelect").value = String(orKey.id);
+      applyModelsForProvider(false);
+      lastModelProvider = null;
+      applyModelsForProvider(false);
+      setModelRows(models);
+      applyModelsForProvider(false);
+      $("testStream").checked = false;
+      $("testPrompt").value = CODING_TEST_PROMPT;
+      showTab("test");
+      await autoMaxTokens();
+      await saveSettingsNow();
+      loadFreeLimit();
+
+      if (!(await freeQuotaGate(models))) return;
+      stopRequested = false;
+      runBtn.disabled = true;
+      runBtn.textContent = "실행 중…";
+      stopBtn.disabled = false;
+      stopTimer = startElapsedTimer(function (t) {
+        runBtn.textContent = "실행 중… " + t + "초";
+      });
+      $("singleCard").hidden = true;
+      $("multiCard").hidden = false;
+      $("multiResults").innerHTML = "";
+      $("multiChartWrap").hidden = true;
+      multiSpeed = {};
+      var passed = 0;
+      for (var i = 0; i < models.length; i++) {
+        if (stopRequested) { toast("테스트를 중지했습니다."); break; }
+        var item = createResultItem(models[i]);
+        await runModelTest(models[i], item, maxTokensForModel(models[i]), true);
+        if (item.data) {
+          var ok = checkCodingAnswer(item.data.text);
+          item.setVerdict(ok);
+          if (ok) passed++;
+        }
+      }
+      toast("코딩 테스트: " + models.length + "개 중 " + passed + "개 통과");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      if (stopTimer) stopTimer();
+      runBtn.disabled = false;
+      runBtn.textContent = "실행";
+      stopBtn.disabled = true;
+      btn.disabled = false;
+      loadHistory();
+      loadFreeLimit();
+    }
+  }
+
+  $("codingTestBtn").addEventListener("click", runCodingTest);
+
   $("loadFreeModelsBtn").addEventListener("click", function () {
     var key = selectedKey();
     if (key && key.provider === "nvidia") prepareNvidiaModels();
@@ -1641,8 +1724,12 @@
 
     var stopTimer = null;
     var itemApi = {
+      data: null,
+      failed: false,
       setBusy: function () {
         if (stopTimer) stopTimer();
+        itemApi.data = null;
+        itemApi.failed = false;
         badge.className = "badge busy";
         badge.textContent = "실행 중…";
         runOne.disabled = true;
@@ -1652,6 +1739,7 @@
       },
       setOk: function (data) {
         if (stopTimer) { stopTimer(); stopTimer = null; }
+        itemApi.data = data;
         badge.className = "badge ok";
         badge.textContent = "성공";
         runOne.disabled = false;
@@ -1664,11 +1752,16 @@
       },
       setFail: function (message) {
         if (stopTimer) { stopTimer(); stopTimer = null; }
+        itemApi.failed = true;
         badge.className = "badge fail";
         badge.textContent = "실패";
         runOne.disabled = false;
         errorBox.hidden = false;
         errorBox.textContent = message;
+      },
+      setVerdict: function (passed) {
+        badge.className = passed ? "badge ok" : "badge fail";
+        badge.textContent = passed ? "통과" : "불합격";
       }
     };
     return itemApi;

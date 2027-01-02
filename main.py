@@ -479,15 +479,26 @@ async def _load_openrouter_free_models() -> list[dict]:
             # tools 전용 등 일반 텍스트 생성을 지원하지 않는 모델은 제외한다.
             if supported and "max_tokens" not in supported:
                 continue
+            arch_name = item.get("name") or model_id
+            tags = _model_tags(
+                model_id,
+                arch_name,
+                arch.get("input_modalities"),
+                output_modalities,
+                str(item.get("description") or ""),
+            )
             free.append(
                 {
                     "id": model_id,
-                    "name": item.get("name") or model_id,
+                    "name": arch_name,
                     "context_length": item.get("context_length"),
                     "output_modalities": output_modalities,
+                    "tags": tags,
+                    "coding": "코딩" in tags,
                 }
             )
-    free.sort(key=lambda m: m["id"])
+    # 코딩 모델을 먼저, 나머지는 이름순으로 정렬한다.
+    free.sort(key=lambda m: (not m["coding"], m["id"]))
     _FREE_MODELS_CACHE = free
     _FREE_MODELS_EXPIRES = now + _FREE_MODELS_TTL
     return free
@@ -496,6 +507,13 @@ async def _load_openrouter_free_models() -> list[dict]:
 @app.get("/openrouter/free-models")
 async def openrouter_free_models() -> dict:
     models = await _load_openrouter_free_models()
+    return {"models": models, "count": len(models)}
+
+
+@app.get("/openrouter/coding-models")
+async def openrouter_coding_models() -> dict:
+    """OpenRouter 무료 모델 중 코딩 모델만 골라 반환한다."""
+    models = [m for m in await _load_openrouter_free_models() if m.get("coding")]
     return {"models": models, "count": len(models)}
 
 
@@ -512,14 +530,22 @@ _MEDIA_TOKENS = (
 )
 
 
+_CODING_PHRASES = (
+    "coding", "software engineering", "programmer", "code generation",
+    "agentic coding", "code assistant", "for developers",
+)
+
+
 def _model_tags(
     model_id: str,
     name: str = "",
     input_modalities: Optional[list] = None,
     output_modalities: Optional[list] = None,
+    description: str = "",
 ) -> list[str]:
     """모델 종류 태그(텍스트/언어/영상/코딩)를 추정한다."""
     low = f"{model_id} {name}".lower()
+    desc_low = (description or "").lower()
     ins = [str(m).lower() for m in (input_modalities or [])]
     outs = [str(m).lower() for m in (output_modalities or [])]
     tags: list[str] = []
@@ -531,7 +557,9 @@ def _model_tags(
         tags.append("영상")
     elif any(tok in low for tok in _MEDIA_TOKENS):
         tags.append("영상")
-    if any(tok in low for tok in _CODING_TOKENS):
+    if any(tok in low for tok in _CODING_TOKENS) or any(
+        phrase in desc_low for phrase in _CODING_PHRASES
+    ):
         tags.append("코딩")
     out: list[str] = []
     for tag in tags:
@@ -583,6 +611,7 @@ async def _load_openrouter_model_meta() -> dict[str, dict]:
                 str(item.get("name") or ""),
                 arch.get("input_modalities"),
                 arch.get("output_modalities"),
+                str(item.get("description") or ""),
             ),
         }
     _OR_MODEL_META_CACHE = meta
