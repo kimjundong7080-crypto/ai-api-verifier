@@ -13,9 +13,9 @@
     --panel: #232c40;
     --panel-2: #2a3449;
     --border: #3a4660;
-    --text: #f5f7fa;
-    --muted: #b8c2d0;
-    --accent: #6c8cff;
+    --text: #ffffff;
+    --muted: #d6ddeb;
+    --accent: #8aa4ff;
     --accent-soft: rgba(108, 140, 255, 0.14);
     --ok: #38d39f;
     --fail: #ff6b6b;
@@ -79,7 +79,7 @@
     outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(108,140,255,0.15);
   }
   textarea { resize: vertical; min-height: 96px; font-family: inherit; }
-  input::placeholder, textarea::placeholder { color: #5d6a7c; }
+  input::placeholder, textarea::placeholder { color: #9daabd; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .field-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
   .model-table { min-width: 100%; }
@@ -154,14 +154,51 @@
   .empty { text-align: center; color: var(--muted); padding: 26px 10px !important; font-size: 13px; }
   .actions { white-space: nowrap; display: flex; gap: 6px; }
   .output {
-    min-height: 130px; max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    min-height: 130px; max-height: 380px; overflow: auto; word-break: break-word;
     background: #1a2233; border: 1px solid var(--border); border-radius: 10px;
-    padding: 14px; font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
-    font-size: 12.5px; line-height: 1.65; margin: 0;
+    padding: 14px; font-size: 14px; line-height: 1.7; margin: 0; color: var(--text);
+    white-space: normal;
   }
-  .output:empty::before { content: "실행하면 모델 응답이 여기에 표시됩니다."; color: #5d6a7c; }
+  .output.streaming {
+    white-space: pre-wrap; font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 12.5px; line-height: 1.65;
+  }
+  .output:empty::before { content: "실행하면 모델 응답이 여기에 표시됩니다."; color: #9daabd; }
   .output.streaming::after { content: "▌"; color: var(--accent); animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
+  .md-h { font-weight: 700; margin: 12px 0 6px; color: #ffffff; line-height: 1.4; }
+  .md-h1 { font-size: 18px; }
+  .md-h2 { font-size: 16px; }
+  .md-h3 { font-size: 15px; }
+  .md-h4 { font-size: 14px; }
+  .output p { margin: 8px 0; }
+  .output > :first-child { margin-top: 0; }
+  .output > :last-child { margin-bottom: 0; }
+  .output ul, .output ol { margin: 8px 0; padding-left: 22px; }
+  .output li { margin: 3px 0; }
+  .output blockquote {
+    margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--accent);
+    background: rgba(108,140,255,0.1); border-radius: 0 8px 8px 0; color: #e6ecf8;
+  }
+  .output a { color: #a9bdff; text-decoration: underline; }
+  .output strong { color: #ffffff; }
+  .md-inline {
+    background: #101725; border: 1px solid var(--border); border-radius: 5px;
+    padding: 1px 5px; font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 12.5px; color: #dbe7ff;
+  }
+  .md-code {
+    margin: 10px 0; padding: 10px 12px; background: #101725; border: 1px solid var(--border);
+    border-radius: 8px; overflow-x: auto; white-space: pre; word-break: normal;
+    font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 12.5px; line-height: 1.6; color: #eef3ff;
+  }
+  .md-code code { font-family: inherit; color: inherit; }
+  .md-hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+  .md-table-wrap { overflow-x: auto; margin: 10px 0; }
+  .md-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+  .md-table th { background: #101725; color: #e6ecf8; white-space: nowrap; }
   .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
   .stat { background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
   .stat .k { font-size: 11.5px; color: var(--muted); }
@@ -181,7 +218,7 @@
   }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.error { border-color: rgba(255,107,107,0.5); color: #ffc2c2; }
-  footer { color: #5d6a7c; font-size: 12px; padding: 0 0 38px; }
+  footer { color: #a6b2c6; font-size: 12px; padding: 0 0 38px; }
   @media (max-width: 620px) {
     .wrap { width: calc(100% - 24px); }
     .actions { flex-direction: column; align-items: flex-start; }
@@ -326,7 +363,7 @@
 
     <div class="card" id="singleCard">
       <h2>응답</h2>
-      <pre class="output" id="output"></pre>
+      <div class="output md" id="output"></div>
       <div class="error-box" id="testError" hidden></div>
       <div class="stats">
         <div class="stat"><div class="k">지연 시간</div><div class="v" id="statLatency">–</div></div>
@@ -489,6 +526,102 @@
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
     });
+  }
+
+  // 모델 답변을 안전한 Markdown HTML로 바꾼다. 외부 라이브러리 없이 필요한 문법만 지원한다.
+  function renderMarkdown(src) {
+    var text = String(src == null ? "" : src).replace(/\r\n?/g, "\n");
+    var blocks = [];
+    text = text.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, function (_, lang, code) {
+      var label = String(lang || "").trim();
+      blocks.push('<pre class="md-code"' + (label ? ' data-lang="' + esc(label) + '"' : "") +
+        "><code>" + esc(code.replace(/\n$/, "")) + "</code></pre>");
+      return "\n\u0000B" + (blocks.length - 1) + "\u0000\n";
+    });
+    function inline(s) {
+      return s.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a class="link" href="$2" target="_blank" rel="noopener">$1</a>');
+    }
+    var lines = text.split("\n");
+    var out = [];
+    var list = null;
+    var para = [];
+    function flushPara() {
+      if (para.length) { out.push("<p>" + para.join(" ") + "</p>"); para = []; }
+    }
+    function closeList() {
+      if (list) { out.push("</" + list + ">"); list = null; }
+    }
+    function cells(row) {
+      var s = row.trim();
+      if (s.charAt(0) === "|") s = s.slice(1);
+      if (s.charAt(s.length - 1) === "|") s = s.slice(0, -1);
+      return s.split("|").map(function (c) { return esc(c.trim()); });
+    }
+    var i = 0;
+    while (i < lines.length) {
+      var rawLine = lines[i];
+      var line = esc(rawLine);
+      var bm = line.match(/^\u0000B(\d+)\u0000$/);
+      if (bm) {
+        flushPara(); closeList();
+        out.push(blocks[Number(bm[1])]);
+        i++; continue;
+      }
+      if (!line.trim()) { flushPara(); closeList(); i++; continue; }
+      var heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+      if (heading) {
+        flushPara(); closeList();
+        out.push('<div class="md-h md-h' + Math.min(heading[1].length, 4) + '">' + inline(heading[2]) + "</div>");
+        i++; continue;
+      }
+      if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        flushPara(); closeList(); out.push('<hr class="md-hr">'); i++; continue;
+      }
+      if (line.indexOf("|") !== -1 && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        flushPara(); closeList();
+        var headCells = cells(rawLine);
+        var rowsHtml = [];
+        i += 2;
+        while (i < lines.length && lines[i].indexOf("|") !== -1 && lines[i].trim()) {
+          var rc = cells(lines[i]);
+          rowsHtml.push("<tr>" + rc.map(function (c) { return "<td>" + inline(c) + "</td>"; }).join("") + "</tr>");
+          i++;
+        }
+        out.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>' +
+          headCells.map(function (c) { return "<th>" + inline(c) + "</th>"; }).join("") +
+          "</tr></thead><tbody>" + rowsHtml.join("") + "</tbody></table></div>");
+        continue;
+      }
+      var quote = line.match(/^\s*&gt;\s?(.*)$/);
+      if (quote) {
+        flushPara(); closeList();
+        out.push("<blockquote>" + inline(quote[1]) + "</blockquote>");
+        i++; continue;
+      }
+      var ul = line.match(/^\s{0,3}[-*+]\s+(.*)$/);
+      if (ul) {
+        flushPara();
+        if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
+        out.push("<li>" + inline(ul[1]) + "</li>");
+        i++; continue;
+      }
+      var ol = line.match(/^\s{0,3}\d+[.)]\s+(.*)$/);
+      if (ol) {
+        flushPara();
+        if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
+        out.push("<li>" + inline(ol[1]) + "</li>");
+        i++; continue;
+      }
+      closeList();
+      para.push(inline(line));
+      i++;
+    }
+    flushPara(); closeList();
+    return out.join("");
   }
 
   function fmtNum(n) {
@@ -1632,6 +1765,7 @@
               drawSpeedLine(chart, samples);
             }
             if (event.done) {
+              if (output.textContent) output.innerHTML = renderMarkdown(output.textContent);
               var chars = event.chars || totalChars;
               var secs = (event.latency_ms || 0) / 1000;
               var avgSpeed = secs > 0 ? chars / secs : 0;
@@ -1685,8 +1819,8 @@
     head.appendChild(name);
     head.appendChild(headRight);
 
-    var pre = document.createElement("pre");
-    pre.className = "output";
+    var pre = document.createElement("div");
+    pre.className = "output md";
     pre.textContent = "";
     var errorBox = document.createElement("div");
     errorBox.className = "error-box";
@@ -1743,7 +1877,7 @@
         badge.className = "badge ok";
         badge.textContent = "성공";
         runOne.disabled = false;
-        pre.textContent = data.text || "(빈 응답)";
+        pre.innerHTML = renderMarkdown(data.text || "(빈 응답)");
         vLatency.textContent = fmtLatency(data.latency_ms);
         vIn.textContent = fmtNum(data.usage.prompt_tokens);
         vOut.textContent = fmtNum(data.usage.completion_tokens);
@@ -1925,7 +2059,7 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(payload)
             });
-            output.textContent = data.text || "(빈 응답)";
+            output.innerHTML = renderMarkdown(data.text || "(빈 응답)");
             var tps = tokensPerSecond(data);
             setStats(data.latency_ms, data.usage.prompt_tokens, data.usage.completion_tokens, data.cost_usd, data.priced, fmtSpeedText(tps, "토큰/초"));
             $("testMeta").textContent = data.label + " · " + (providerLabels[data.provider] || data.provider) +
