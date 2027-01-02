@@ -593,6 +593,26 @@ async def _load_openrouter_model_meta() -> dict[str, dict]:
 _TOOL_MAX_OUTPUT_CAP = 8192  # UI·서버가 받는 max_tokens 상한
 
 
+def _norm_model_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _find_matched_openrouter_meta(catalog: dict[str, dict], model: str) -> Optional[dict]:
+    """다른 제공자의 모델명을 OpenRouter 목록의 같은 모델과 맞춰 본다."""
+    norm_full = _norm_model_name(model)
+    short = _norm_model_name(model.rsplit("/", 1)[-1].replace(":free", ""))
+    if not short:
+        return None
+    short_match: Optional[dict] = None
+    for mid, meta in catalog.items():
+        if _norm_model_name(mid) == norm_full and meta.get("max_output_tokens"):
+            return meta
+        base = _norm_model_name(mid.rsplit("/", 1)[-1].replace(":free", ""))
+        if base == short and meta.get("max_output_tokens") and short_match is None:
+            short_match = meta
+    return short_match
+
+
 @app.get("/model-limit")
 async def model_limit(
     key_id: int = Query(..., ge=1),
@@ -654,6 +674,22 @@ async def model_limit(
         limit = find_max_output_tokens(record.provider, model)
         if limit and not source:
             source = "static"
+    # OpenRouter가 아닌 제공자(NVIDIA 등)도 OpenRouter 목록에 같은 모델이 있으면 한도를 가져온다.
+    if (not limit or context_length is None) and record.provider != "openrouter":
+        try:
+            catalog = await _load_openrouter_model_meta()
+            matched = _find_matched_openrouter_meta(catalog, model)
+            if matched:
+                if not limit and matched.get("max_output_tokens"):
+                    limit = matched["max_output_tokens"]
+                if context_length is None:
+                    context_length = matched.get("context_length")
+                    max_input = matched.get("max_input_tokens")
+                if not tags and matched.get("tags"):
+                    tags = matched["tags"]
+                source = source or "openrouter_match"
+        except (HTTPException, httpx.HTTPError, ValueError):
+            pass
     if not tags:
         tags = _model_tags(model)
     return {
