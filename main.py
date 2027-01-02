@@ -499,16 +499,53 @@ async def openrouter_free_models() -> dict:
     return {"models": models, "count": len(models)}
 
 
-_OR_MODEL_LIMITS_CACHE: dict[str, int] = {}
-_OR_MODEL_LIMITS_EXPIRES: float = 0.0
+_OR_MODEL_META_CACHE: dict[str, dict] = {}
+_OR_MODEL_META_EXPIRES: float = 0.0
+
+_CODING_TOKENS = (
+    "code", "coder", "codestral", "codellama", "starcoder", "devstral",
+    "programming", "poolside",
+)
+_MEDIA_TOKENS = (
+    "lyria", "clip", "video", "image", "dall-e", "sora", "veo", "whisper",
+    "audio", "music", "diffusion", "flux", "stable-diffusion", "tts", "speech",
+)
 
 
-async def _load_openrouter_model_limits() -> dict[str, int]:
-    """OpenRouter 공개 모델 목록에서 모델별 최대 출력 토큰(max_completion_tokens)을 모은다."""
-    global _OR_MODEL_LIMITS_CACHE, _OR_MODEL_LIMITS_EXPIRES
+def _model_tags(
+    model_id: str,
+    name: str = "",
+    input_modalities: Optional[list] = None,
+    output_modalities: Optional[list] = None,
+) -> list[str]:
+    """모델 종류 태그(텍스트/언어/영상/코딩)를 추정한다."""
+    low = f"{model_id} {name}".lower()
+    ins = [str(m).lower() for m in (input_modalities or [])]
+    outs = [str(m).lower() for m in (output_modalities or [])]
+    tags: list[str] = []
+    if not ins or "text" in ins:
+        tags.append("텍스트")
+    if not outs or "text" in outs:
+        tags.append("언어")
+    if any(m in ("image", "video", "audio") for m in outs):
+        tags.append("영상")
+    elif any(tok in low for tok in _MEDIA_TOKENS):
+        tags.append("영상")
+    if any(tok in low for tok in _CODING_TOKENS):
+        tags.append("코딩")
+    out: list[str] = []
+    for tag in tags:
+        if tag not in out:
+            out.append(tag)
+    return out
+
+
+async def _load_openrouter_model_meta() -> dict[str, dict]:
+    """OpenRouter 공개 모델 목록에서 모델별 한도와 종류(10분 캐시)를 모은다."""
+    global _OR_MODEL_META_CACHE, _OR_MODEL_META_EXPIRES
     now = time.monotonic()
-    if _OR_MODEL_LIMITS_CACHE and now < _OR_MODEL_LIMITS_EXPIRES:
-        return _OR_MODEL_LIMITS_CACHE
+    if _OR_MODEL_META_CACHE and now < _OR_MODEL_META_EXPIRES:
+        return _OR_MODEL_META_CACHE
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.get(
             _OPENROUTER_MODELS_URL,
@@ -519,18 +556,38 @@ async def _load_openrouter_model_limits() -> dict[str, int]:
             status_code=502,
             detail=f"OpenRouter 모델 목록 오류: HTTP {response.status_code}",
         )
-    limits: dict[str, int] = {}
+    meta: dict[str, dict] = {}
     for item in response.json().get("data") or []:
         if not isinstance(item, dict):
             continue
         model_id = str(item.get("id") or "")
+        if not model_id:
+            continue
         top = item.get("top_provider") or {}
-        value = top.get("max_completion_tokens")
-        if model_id and isinstance(value, (int, float)) and value > 0:
-            limits[model_id] = int(value)
-    _OR_MODEL_LIMITS_CACHE = limits
-    _OR_MODEL_LIMITS_EXPIRES = now + _FREE_MODELS_TTL
-    return limits
+        arch = item.get("architecture") or {}
+        max_output = top.get("max_completion_tokens")
+        if not isinstance(max_output, (int, float)) or max_output <= 0:
+            max_output = None
+        context = item.get("context_length") or top.get("context_length")
+        if not isinstance(context, (int, float)) or context <= 0:
+            context = None
+        max_input = None
+        if context:
+            max_input = int(max(0, context - max_output)) if max_output else int(context)
+        meta[model_id] = {
+            "max_output_tokens": int(max_output) if max_output else None,
+            "context_length": int(context) if context else None,
+            "max_input_tokens": max_input,
+            "tags": _model_tags(
+                model_id,
+                str(item.get("name") or ""),
+                arch.get("input_modalities"),
+                arch.get("output_modalities"),
+            ),
+        }
+    _OR_MODEL_META_CACHE = meta
+    _OR_MODEL_META_EXPIRES = now + _FREE_MODELS_TTL
+    return meta
 
 
 _TOOL_MAX_OUTPUT_CAP = 8192  # UI·서버가 받는 max_tokens 상한
@@ -542,18 +599,25 @@ async def model_limit(
     model: str = Query(..., min_length=1, max_length=200),
     session: Session = Depends(get_session),
 ) -> dict:
-    """선택한 모델의 최대 출력 토큰을 찾는다. UI가 최대 출력 토큰 입력칸을 자동으로 채운다."""
+    """선택한 모델의 한도(입력/출력/컨텍스트)와 종류를 찾는다. UI가 모델 표를 채운다."""
     record = _get_key(session, key_id)
     model = model.strip()
     limit: Optional[int] = None
+    context_length: Optional[int] = None
+    max_input: Optional[int] = None
+    tags: Optional[list] = None
     source: Optional[str] = None
     if record.provider == "openrouter":
         try:
-            limits = await _load_openrouter_model_limits()
-            value = limits.get(model)
-            if value:
-                limit = value
-                source = "provider_api"
+            catalog = await _load_openrouter_model_meta()
+            meta = catalog.get(model)
+            if meta:
+                limit = meta.get("max_output_tokens")
+                context_length = meta.get("context_length")
+                max_input = meta.get("max_input_tokens")
+                tags = meta.get("tags")
+                if limit or context_length:
+                    source = "provider_api"
         except (HTTPException, httpx.HTTPError, ValueError):
             limit = None
     elif record.provider == "gemini":
@@ -574,21 +638,32 @@ async def model_limit(
                         headers={"x-goog-api-key": raw_key},
                     )
                 if response.status_code < 400:
-                    value = response.json().get("outputTokenLimit")
+                    info = response.json()
+                    value = info.get("outputTokenLimit")
                     if isinstance(value, (int, float)) and value > 0:
                         limit = int(value)
+                    input_value = info.get("inputTokenLimit")
+                    if isinstance(input_value, (int, float)) and input_value > 0:
+                        max_input = int(input_value)
+                        context_length = int(input_value)
+                    if limit or max_input:
                         source = "provider_api"
             except (httpx.HTTPError, ValueError, UnicodeEncodeError):
                 limit = None
     if not limit:
         limit = find_max_output_tokens(record.provider, model)
-        if limit:
+        if limit and not source:
             source = "static"
+    if not tags:
+        tags = _model_tags(model)
     return {
         "model": model,
         "max_output_tokens": limit,
         "applied": min(limit, _TOOL_MAX_OUTPUT_CAP) if limit else None,
         "cap": _TOOL_MAX_OUTPUT_CAP,
+        "max_input_tokens": max_input,
+        "context_length": context_length,
+        "tags": tags,
         "source": source,
     }
 

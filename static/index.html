@@ -85,6 +85,8 @@
   .model-table { min-width: 100%; }
   .model-table th, .model-table td { vertical-align: middle; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
   .model-table td.model-cell { width: 100%; white-space: normal; }
+  .model-table td.model-type { white-space: normal; min-width: 130px; }
+  .model-table .model-type .tag { margin: 1px 3px 1px 0; }
   .model-table .model-seq { color: var(--muted); }
   .model-table .model-input { min-width: 150px; }
   .model-table .model-max { width: 84px; text-align: right; }
@@ -281,7 +283,10 @@
                   <th class="num">순서</th>
                   <th>회사</th>
                   <th>모델</th>
-                  <th class="num">최대출력토큰</th>
+                  <th>종류</th>
+                  <th class="num">입력토큰</th>
+                  <th class="num">출력토큰</th>
+                  <th class="num">컨텍스트</th>
                   <th>테스트</th>
                   <th>기타</th>
                 </tr>
@@ -698,9 +703,12 @@
     var results = await Promise.all(targets.map(async function (t) {
       try {
         var r = await api("/model-limit?key_id=" + key.id + "&model=" + encodeURIComponent(t.model));
-        return { row: t.row, model: t.model, limit: r.applied || 0, raw: r.max_output_tokens || 0 };
+        return {
+          row: t.row, model: t.model, limit: r.applied || 0, raw: r.max_output_tokens || 0,
+          maxInput: r.max_input_tokens || 0, context: r.context_length || 0, tags: r.tags || []
+        };
       } catch (err) {
-        return { row: t.row, model: t.model, limit: 0, raw: 0 };
+        return { row: t.row, model: t.model, limit: 0, raw: 0, maxInput: 0, context: 0, tags: [] };
       }
     }));
     if (seq !== maxTokensSeq) return;
@@ -710,6 +718,16 @@
     results.forEach(function (x) {
       var input = x.row.querySelector(".model-max");
       if (!input) return;
+      var typeCell = x.row.querySelector(".model-type");
+      if (typeCell) {
+        typeCell.innerHTML = (x.tags || []).map(function (tag) {
+          return '<span class="tag">' + esc(tag) + "</span>";
+        }).join(" ") || "–";
+      }
+      var inCell = x.row.querySelector(".model-input-tokens");
+      if (inCell) inCell.textContent = x.maxInput ? x.maxInput.toLocaleString() : "–";
+      var ctxCell = x.row.querySelector(".model-context");
+      if (ctxCell) ctxCell.textContent = x.context ? x.context.toLocaleString() : "–";
       if (x.limit > 0) {
         var value = Math.max(16, Math.floor(x.limit / 16) * 16);
         input.value = value;
@@ -721,8 +739,8 @@
       }
     });
     hint.hidden = false;
-    hint.textContent = "모델별 최대 출력 토큰을 표에 자동 입력했습니다: 확인 " + known + "개" +
-      (unknown > 0 ? " · 한도를 몰라 1024로 둔 모델 " + unknown + "개" : "") +
+    hint.textContent = "모델별 한도와 종류(텍스트·언어·영상·코딩)를 표에 자동 입력했습니다: 한도 확인 " + known + "개" +
+      (unknown > 0 ? " · 한도를 몰라 출력토큰을 1024로 둔 모델 " + unknown + "개" : "") +
       (notes.length ? " · " + notes.join(" · ") : "");
     scheduleSaveSettings();
   }
@@ -847,6 +865,14 @@
     });
     modelCell.appendChild(input);
 
+    var typeCell = document.createElement("td");
+    typeCell.className = "model-type";
+    typeCell.textContent = "–";
+
+    var inputCell = document.createElement("td");
+    inputCell.className = "num muted small model-input-tokens";
+    inputCell.textContent = "–";
+
     var maxCell = document.createElement("td");
     maxCell.className = "num";
     var maxInput = document.createElement("input");
@@ -859,6 +885,10 @@
     maxInput.setAttribute("aria-label", "최대 출력 토큰");
     maxInput.addEventListener("input", scheduleSaveSettings);
     maxCell.appendChild(maxInput);
+
+    var contextCell = document.createElement("td");
+    contextCell.className = "num muted small model-context";
+    contextCell.textContent = "–";
 
     var testCell = document.createElement("td");
     var testBtn = document.createElement("button");
@@ -886,7 +916,10 @@
     row.appendChild(seqCell);
     row.appendChild(companyCell);
     row.appendChild(modelCell);
+    row.appendChild(typeCell);
+    row.appendChild(inputCell);
     row.appendChild(maxCell);
+    row.appendChild(contextCell);
     row.appendChild(testCell);
     row.appendChild(etcCell);
     $("modelRows").appendChild(row);
