@@ -1,7 +1,7 @@
 """데이터베이스 엔진 및 FastAPI 세션 의존성.
 
-DATABASE_URL 이 있으면 그 DB(예: Vercel Neon Postgres)를 쓰고,
-없으면 로컬 SQLite(verifier.db)를 쓴다.
+로컬 SQLite(verifier.db)를 기본으로 쓴다.
+DATABASE_URL 을 설정하면 그 Postgres DB를 쓴다.
 """
 
 from __future__ import annotations

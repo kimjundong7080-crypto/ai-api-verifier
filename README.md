@@ -16,20 +16,25 @@ static/index.html       UI (키 관리 · 테스트 · 이력)
 verifier.db             실행 시 자동 생성 (SQLite)
 ```
 
-## 실행
+## 실행 (로컬 프로그램)
+
+Windows에서 `run_app.cmd` 를 실행하거나 바탕화면의 `AI API 검증 도구` 바로가기를 누르면
+가상환경 확인 후 서버를 켜고 브라우저로 http://127.0.0.1:8010 을 엽니다.
+
+직접 실행하려면:
 
 ```bash
 py -3.14 -m venv .venv
 ./.venv/Scripts/python -m pip install -r requirements.txt
-./.venv/Scripts/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+./.venv/Scripts/python -m uvicorn main:app --host 127.0.0.1 --port 8010
 ```
 
-브라우저에서 http://127.0.0.1:8000 접속.
+데이터는 같은 폴더의 `verifier.db`(SQLite)에 저장됩니다.
 
 ## RouterPlus
 
 RouterPlus 게이트웨이(`https://api.routerplus.com/v1`)를 제공자 `routerplus` 로 사용할 수 있습니다.
-API 키는 환경변수 `ROUTERPLUS_API_KEY` 에서 읽습니다(예: `.env.example` 참고).
+API 키는 UI의 키 관리 화면에서 등록합니다.
 테스트 호출 전에 https://app.routerplus.com/console/billing 에서 최소 $25 를 직접 충전하세요
 (RouterPlus 가 첫 $100 까지 같은 금액을 지원합니다). 429 `insufficient_quota` 는 재시도하지 않고
 충전 안내를 반환합니다.

@@ -1,9 +1,0 @@
-.venv/
-.freebuff/
-__pycache__/
-*.pyc
-verifier.db
-.secret_key
-.env
-assets/
-계획서 1.txt
