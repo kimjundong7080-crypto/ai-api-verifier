@@ -82,9 +82,13 @@
   input::placeholder, textarea::placeholder { color: #5d6a7c; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .field-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-  .model-row { gap: 8px; margin-top: 8px; }
-  .model-row:first-child { margin-top: 0; }
-  .model-row input { flex: 1 1 260px; }
+  .model-table { min-width: 100%; }
+  .model-table th, .model-table td { vertical-align: middle; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+  .model-table td.model-cell { width: 100%; white-space: normal; }
+  .model-table .model-seq { color: var(--muted); }
+  .model-table .model-input { min-width: 150px; }
+  .model-table .model-max { width: 84px; text-align: right; }
+  .model-table .model-test-btn, .model-table button[data-remove] { white-space: nowrap; }
   .result-item { border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; background: rgba(255,255,255,0.02); }
   .result-item:last-child { margin-bottom: 0; }
   .result-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -267,15 +271,26 @@
           <label class="field"><span>API 키</span>
             <select id="testKeySelect"><option value="">등록된 키 없음</option></select>
           </label>
-          <label class="field"><span>최대 출력 토큰</span>
-            <input id="testMaxTokens" type="number" min="16" max="8192" step="16" value="512">
-          </label>
         </div>
-        <div class="meta-line" id="maxTokensHint" hidden></div>
         <div style="margin-top:12px;">
-          <div class="field-label">모델 <span class="muted">(쉼표로 구분하거나 입력칸을 추가해 여러 개를 순차적으로 테스트할 수 있습니다)</span></div>
-          <div id="modelRows"></div>
+          <div class="field-label">모델 <span class="muted">(한 줄에 모델 하나씩 입력하고, 행의 테스트 버튼으로 하나씩 실행할 수 있습니다)</span></div>
+          <div class="table-wrap">
+            <table class="model-table">
+              <thead>
+                <tr>
+                  <th class="num">순서</th>
+                  <th>회사</th>
+                  <th>모델</th>
+                  <th class="num">최대출력토큰</th>
+                  <th>테스트</th>
+                  <th>기타</th>
+                </tr>
+              </thead>
+              <tbody id="modelRows"></tbody>
+            </table>
+          </div>
           <datalist id="modelList"></datalist>
+          <div class="meta-line" id="maxTokensHint" hidden></div>
           <div class="row" style="margin-top:8px;">
             <button class="btn tiny" id="addModelBtn" type="button">+ 모델 추가</button>
             <button class="btn tiny" id="loadFreeModelsBtn" type="button" title="OpenRouter에서 무료 모델을 찾아 입력칸을 채웁니다. OpenRouter 키가 없고 관리자 키가 연결되어 있으면 테스트 키를 만들어 저장합니다.">무료 모델 불러오기</button>
@@ -648,43 +663,67 @@
 
   var maxTokensSeq = 0;
 
-  // 모델명이 바뀌면 그 모델의 최대 출력 토큰을 불러와 입력칸을 자동으로 채운다.
+  function modelCompany(model) {
+    var m = (model || "").trim();
+    if (m.indexOf("/") > 0) return m.split("/")[0];
+    var key = selectedKey();
+    return key ? (providerLabels[key.provider] || key.provider) : "-";
+  }
+
+  function rowMaxTokens(row) {
+    var input = row ? row.querySelector(".model-max") : null;
+    var value = input ? Number(input.value) : 0;
+    if (!value || value < 16) value = 512;
+    return Math.min(8192, Math.max(16, Math.floor(value / 16) * 16 || value));
+  }
+
+  function maxTokensForModel(model) {
+    var rows = $("modelRows").querySelectorAll("tr.model-row");
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].querySelector(".model-input").value.trim() === model) return rowMaxTokens(rows[i]);
+    }
+    return 1024;
+  }
+
+  // 모델명이 바뀌면 그 모델의 최대 출력 토큰을 불러와 표의 해당 칸을 자동으로 채운다.
   async function autoMaxTokens() {
     var key = selectedKey();
     var hint = $("maxTokensHint");
-    var models = getTestModels();
-    if (!key || !models.length) { hint.hidden = true; return; }
+    var rows = Array.prototype.slice.call($("modelRows").querySelectorAll("tr.model-row"));
+    var targets = rows.map(function (row) {
+      return { row: row, model: row.querySelector(".model-input").value.trim() };
+    }).filter(function (t) { return !!t.model; });
+    if (!key || !targets.length) { hint.hidden = true; return; }
     var seq = ++maxTokensSeq;
-    var results = await Promise.all(models.map(async function (m) {
+    var results = await Promise.all(targets.map(async function (t) {
       try {
-        var r = await api("/model-limit?key_id=" + key.id + "&model=" + encodeURIComponent(m));
-        return { model: m, limit: r.applied || 0, raw: r.max_output_tokens || 0 };
+        var r = await api("/model-limit?key_id=" + key.id + "&model=" + encodeURIComponent(t.model));
+        return { row: t.row, model: t.model, limit: r.applied || 0, raw: r.max_output_tokens || 0 };
       } catch (err) {
-        return { model: m, limit: 0, raw: 0 };
+        return { row: t.row, model: t.model, limit: 0, raw: 0 };
       }
     }));
     if (seq !== maxTokensSeq) return;
-    var known = results.filter(function (x) { return x.limit > 0; });
-    if (!known.length) {
-      var current = Number($("testMaxTokens").value) || 1024;
-      if (current < 1024) current = 1024;
-      $("testMaxTokens").value = Math.min(current, 8192);
-      hint.hidden = false;
-      hint.textContent = "이 모델의 최대 출력 토큰을 알 수 없어 현재 값 " + $("testMaxTokens").value + "을 유지합니다.";
-      scheduleSaveSettings();
-      return;
-    }
-    var lowest = Math.min.apply(null, known.map(function (x) { return x.limit; }));
-    lowest = Math.max(16, Math.floor(lowest / 16) * 16);
-    $("testMaxTokens").value = lowest;
-    var parts = known.map(function (x) {
-      var detail = x.raw > x.limit ? x.raw + " (도구 상한 " + x.limit + ")" : String(x.raw);
-      return x.model + " " + detail;
+    var known = 0;
+    var unknown = 0;
+    var notes = [];
+    results.forEach(function (x) {
+      var input = x.row.querySelector(".model-max");
+      if (!input) return;
+      if (x.limit > 0) {
+        var value = Math.max(16, Math.floor(x.limit / 16) * 16);
+        input.value = value;
+        known++;
+        if (x.raw > x.limit) notes.push(x.model + " " + x.raw + " (도구 상한 " + x.limit + ")");
+      } else {
+        input.value = 1024;
+        unknown++;
+      }
     });
-    var unknown = results.length - known.length;
     hint.hidden = false;
-    hint.textContent = "모델 최대 출력에 맞춰 자동 입력: " + lowest + "토큰 · " + parts.join(" · ") +
-      (unknown > 0 ? " · 모델별 한도를 모르는 모델 " + unknown + "개에도 이 값을 씁니다" : "");
+    hint.textContent = "모델별 최대 출력 토큰을 표에 자동 입력했습니다: 확인 " + known + "개" +
+      (unknown > 0 ? " · 한도를 몰라 1024로 둔 모델 " + unknown + "개" : "") +
+      (notes.length ? " · " + notes.join(" · ") : "");
     scheduleSaveSettings();
   }
 
@@ -758,49 +797,100 @@
   $("freeRecommendList").addEventListener("click", function (event) {
     var btn = event.target.closest("button[data-model]");
     if (!btn) return;
-    var input = $("modelRows").querySelector("input");
+    var input = $("modelRows").querySelector(".model-input");
     if (!input) return;
     input.value = btn.dataset.model;
     lastModelProvider = selectedKey() ? selectedKey().provider : lastModelProvider;
+    updateModelRowMeta();
     toast("첫 모델 칸에 넣었습니다: " + btn.dataset.model);
     autoMaxTokens();
     scheduleSaveSettings();
   });
 
-  function updateModelRowButtons() {
-    var rows = $("modelRows").querySelectorAll(".model-row");
-    rows.forEach(function (row) {
+  function updateModelRowMeta() {
+    var rows = $("modelRows").querySelectorAll("tr.model-row");
+    rows.forEach(function (row, index) {
+      var seq = row.querySelector(".model-seq");
+      if (seq) seq.textContent = String(index + 1);
+      var company = row.querySelector(".model-company");
+      if (company) company.textContent = modelCompany(row.querySelector(".model-input").value);
       var btn = row.querySelector("button[data-remove]");
       if (btn) btn.disabled = rows.length <= 1;
     });
   }
 
-  function addModelRow(value) {
-    var row = document.createElement("div");
-    row.className = "row model-row";
+  function addModelRow(value, maxTokens) {
+    var row = document.createElement("tr");
+    row.className = "model-row";
+
+    var seqCell = document.createElement("td");
+    seqCell.className = "num model-seq";
+
+    var companyCell = document.createElement("td");
+    companyCell.className = "model-company muted small";
+
+    var modelCell = document.createElement("td");
+    modelCell.className = "model-cell";
     var input = document.createElement("input");
     input.className = "model-input";
     input.setAttribute("list", "modelList");
     input.setAttribute("aria-label", "모델");
-    input.placeholder = "모델명, 모델명2";
-    input.value = value || "";
-    input.addEventListener("input", scheduleSaveSettings);
-    input.addEventListener("change", function () { autoMaxTokens(); });
-    var btn = document.createElement("button");
-    btn.className = "btn tiny danger";
-    btn.type = "button";
-    btn.dataset.remove = "1";
-    btn.textContent = "삭제";
-    btn.addEventListener("click", function () {
+    input.placeholder = "모델명";
+    input.value = String(value || "").trim();
+    input.addEventListener("input", function () {
+      updateModelRowMeta();
+      scheduleSaveSettings();
+    });
+    input.addEventListener("change", function () {
+      updateModelRowMeta();
+      autoMaxTokens();
+    });
+    modelCell.appendChild(input);
+
+    var maxCell = document.createElement("td");
+    maxCell.className = "num";
+    var maxInput = document.createElement("input");
+    maxInput.type = "number";
+    maxInput.className = "model-max";
+    maxInput.min = "16";
+    maxInput.max = "8192";
+    maxInput.step = "16";
+    maxInput.value = String(maxTokens || 1024);
+    maxInput.setAttribute("aria-label", "최대 출력 토큰");
+    maxInput.addEventListener("input", scheduleSaveSettings);
+    maxCell.appendChild(maxInput);
+
+    var testCell = document.createElement("td");
+    var testBtn = document.createElement("button");
+    testBtn.className = "btn tiny model-test-btn";
+    testBtn.type = "button";
+    testBtn.textContent = "테스트";
+    testBtn.title = "이 모델만 지금 실행합니다.";
+    testBtn.addEventListener("click", function () { testTableModel(row); });
+    testCell.appendChild(testBtn);
+
+    var etcCell = document.createElement("td");
+    var removeBtn = document.createElement("button");
+    removeBtn.className = "btn tiny danger";
+    removeBtn.type = "button";
+    removeBtn.dataset.remove = "1";
+    removeBtn.textContent = "삭제";
+    removeBtn.addEventListener("click", function () {
       row.remove();
-      updateModelRowButtons();
+      updateModelRowMeta();
       autoMaxTokens();
       scheduleSaveSettings();
     });
-    row.appendChild(input);
-    row.appendChild(btn);
+    etcCell.appendChild(removeBtn);
+
+    row.appendChild(seqCell);
+    row.appendChild(companyCell);
+    row.appendChild(modelCell);
+    row.appendChild(maxCell);
+    row.appendChild(testCell);
+    row.appendChild(etcCell);
     $("modelRows").appendChild(row);
-    updateModelRowButtons();
+    updateModelRowMeta();
     return input;
   }
 
@@ -809,18 +899,25 @@
     addModelRow(value);
   }
 
+  function setModelRows(list) {
+    $("modelRows").innerHTML = "";
+    if (!list || !list.length) {
+      addModelRow("");
+      return;
+    }
+    list.forEach(function (m) { addModelRow(m); });
+    updateModelRowMeta();
+  }
+
   function getTestModels() {
     var seen = {};
     var models = [];
-    $("modelRows").querySelectorAll("input").forEach(function (input) {
-      // 한 입력칸에 쉼표로 구분해 여러 모델을 넣을 수 있다.
-      input.value.split(",").forEach(function (part) {
-        var value = part.trim();
-        if (value && !seen[value]) {
-          seen[value] = true;
-          models.push(value);
-        }
-      });
+    $("modelRows").querySelectorAll(".model-input").forEach(function (input) {
+      var value = input.value.trim();
+      if (value && !seen[value]) {
+        seen[value] = true;
+        models.push(value);
+      }
     });
     return models;
   }
@@ -834,7 +931,7 @@
       return '<option value="' + esc(m) + '"></option>';
     }).join("");
     var placeholder = provider === "custom"
-      ? "모델명 직접 입력 (쉼표로 구분, 예: openrouter/auto)"
+      ? "모델명 직접 입력 (예: openrouter/auto)"
       : (models[0] || "모델명");
     var providerChanged = provider !== lastModelProvider;
     if (providerChanged) {
@@ -842,10 +939,10 @@
       lastModelProvider = provider;
       resetModelRows("");
     }
-    $("modelRows").querySelectorAll("input").forEach(function (input) {
+    $("modelRows").querySelectorAll(".model-input").forEach(function (input) {
       input.placeholder = placeholder;
     });
-    var inputs = $("modelRows").querySelectorAll("input");
+    var inputs = $("modelRows").querySelectorAll(".model-input");
     if (!inputs.length) return;
     var key = selectedKey();
     var saved = key && key.provider === provider ? key.model : null;
@@ -855,10 +952,11 @@
     } else if (!inputs[0].value.trim() && models.length) {
       inputs[0].value = models[0];
     }
+    updateModelRowMeta();
   }
 
   $("addModelBtn").addEventListener("click", function () {
-    var first = $("modelRows").querySelector("input");
+    var first = $("modelRows").querySelector(".model-input");
     var input = addModelRow("");
     if (first) input.placeholder = first.placeholder;
     input.focus();
@@ -896,18 +994,12 @@
       }
       lastModelProvider = null;
       applyModelsForProvider(false);
-      // 무료 모델을 5개씩 나눠 여러 입력칸에 쉼표로 채운다.
-      var chunks = [];
-      for (var i = 0; i < models.length; i += 5) {
-        chunks.push(models.slice(i, i + 5).join(", "));
-      }
-      resetModelRows(chunks[0]);
-      for (var j = 1; j < chunks.length; j++) addModelRow(chunks[j]);
+      // 무료 모델을 한 줄에 하나씩 표에 넣는다.
+      setModelRows(models);
       applyModelsForProvider(false);
       $("testStream").checked = false;
-      // 모델별 최대 출력 토큰을 불러와 자동으로 채운다(알 수 없으면 최소 1024).
+      // 모델별 최대 출력 토큰을 불러와 각 행에 자동으로 채운다.
       await autoMaxTokens();
-      if (Number($("testMaxTokens").value) < 1024) $("testMaxTokens").value = 1024;
       if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
       showTab("test");
       await saveSettingsNow();
@@ -937,16 +1029,10 @@
       }
       lastModelProvider = null;
       applyModelsForProvider(false);
-      var chunks = [];
-      for (var i = 0; i < models.length; i += 5) {
-        chunks.push(models.slice(i, i + 5).join(", "));
-      }
-      resetModelRows(chunks[0]);
-      for (var j = 1; j < chunks.length; j++) addModelRow(chunks[j]);
+      setModelRows(models);
       applyModelsForProvider(false);
       $("testStream").checked = false;
       await autoMaxTokens();
-      if (Number($("testMaxTokens").value) < 1024) $("testMaxTokens").value = 1024;
       if (!$("testPrompt").value.trim()) $("testPrompt").value = "한 문장으로 자기소개 해줘.";
       showTab("test");
       await saveSettingsNow();
@@ -1158,9 +1244,7 @@
     scheduleSaveSettings();
   });
 
-  ["testMaxTokens", "testPrompt"].forEach(function (id) {
-    $(id).addEventListener("input", scheduleSaveSettings);
-  });
+  $("testPrompt").addEventListener("input", scheduleSaveSettings);
   $("testStream").addEventListener("change", scheduleSaveSettings);
   ["keyLabel", "keyModel", "keyBaseUrl"].forEach(function (id) {
     $(id).addEventListener("input", scheduleSaveSettings);
@@ -1462,6 +1546,7 @@
   function createResultItem(model) {
     var item = document.createElement("div");
     item.className = "result-item";
+    item.dataset.model = model;
 
     var head = document.createElement("div");
     head.className = "result-head";
@@ -1561,12 +1646,12 @@
     drawSpeedBars($("multiSpeedChart"), items, "토큰/초", items.length > 1 ? 2 : 1);
   }
 
-  async function runModelTest(model, item) {
+  async function runModelTest(model, item, maxTokens, gateDone) {
     var keyId = Number($("testKeySelect").value);
     if (!keyId) { toast("먼저 API 키를 등록하세요.", true); showTab("keys"); return; }
     var prompt = $("testPrompt").value;
     if (!prompt.trim()) { toast("프롬프트를 입력하세요.", true); return; }
-    if (!(await freeQuotaGate([model]))) return;
+    if (!gateDone && !(await freeQuotaGate([model]))) return item;
     item.setBusy();
     try {
       var data = await api("/test", {
@@ -1576,7 +1661,7 @@
           key_id: keyId,
           prompt: prompt,
           model: model,
-          max_tokens: Number($("testMaxTokens").value) || 512
+          max_tokens: maxTokens || maxTokensForModel(model)
         })
       });
       item.setOk(data);
@@ -1587,6 +1672,31 @@
     } finally {
       loadHistory();
       loadFreeLimit();
+    }
+    return item;
+  }
+
+  // 모델 표의 테스트 버튼: 그 행의 모델만 실행하고 결과 카드에 보여준다.
+  async function testTableModel(row) {
+    var keyId = Number($("testKeySelect").value);
+    if (!keyId) { toast("먼저 API 키를 등록하세요.", true); showTab("keys"); return; }
+    var model = row.querySelector(".model-input").value.trim();
+    if (!model) { toast("모델명을 입력하세요.", true); return; }
+    var prompt = $("testPrompt").value;
+    if (!prompt.trim()) { toast("프롬프트를 입력하세요.", true); return; }
+    if (!(await freeQuotaGate([model]))) return;
+    $("singleCard").hidden = true;
+    $("multiCard").hidden = false;
+    Array.prototype.slice.call($("multiResults").querySelectorAll(".result-item")).forEach(function (el) {
+      if (el.dataset.model === model) el.remove();
+    });
+    var item = createResultItem(model);
+    var btn = row.querySelector(".model-test-btn");
+    if (btn) btn.disabled = true;
+    try {
+      await runModelTest(model, item, rowMaxTokens(row), true);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1601,8 +1711,7 @@
 
     var basePayload = {
       key_id: keyId,
-      prompt: prompt,
-      max_tokens: Number($("testMaxTokens").value) || 512
+      prompt: prompt
     };
     var stream = $("testStream").checked;
     var runBtn = $("runBtn");
@@ -1636,7 +1745,7 @@
             var result = await api("/test", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(Object.assign({}, basePayload, { model: models[i] }))
+              body: JSON.stringify(Object.assign({}, basePayload, { model: models[i], max_tokens: maxTokensForModel(models[i]) }))
             });
             items[i].setOk(result);
             multiSpeed[models[i]] = tokensPerSecond(result);
@@ -1653,7 +1762,7 @@
         $("speedChartNote").textContent = "";
         setStats(null, null, null, null);
         clearChart($("speedChart"));
-        var payload = Object.assign({}, basePayload, { model: models[0] });
+        var payload = Object.assign({}, basePayload, { model: models[0], max_tokens: maxTokensForModel(models[0]) });
         try {
           if (stream) {
             await runStream(payload);
@@ -1910,7 +2019,7 @@
       test: {
         key_id: sel.value ? Number(sel.value) : null,
         models: getTestModels(),
-        max_tokens: Number($("testMaxTokens").value) || 512,
+        max_tokens: Number((($("modelRows").querySelector(".model-max") || {}).value)) || 512,
         prompt: $("testPrompt").value,
         stream: $("testStream").checked
       },
@@ -1972,7 +2081,6 @@
     if (kf.model != null) $("keyModel").value = kf.model;
 
     // 테스트 폼
-    if (t.max_tokens) $("testMaxTokens").value = t.max_tokens;
     if (typeof t.prompt === "string") $("testPrompt").value = t.prompt;
     $("testStream").checked = !!t.stream;
     var sel = $("testKeySelect");
@@ -1982,8 +2090,15 @@
     lastModelProvider = null;
     applyModelsForProvider(false);
     if (Array.isArray(t.models) && t.models.length) {
-      resetModelRows(t.models[0]);
-      for (var i = 1; i < t.models.length; i++) addModelRow(t.models[i]);
+      // 예전 설정에 쉼표로 합쳐진 모델이 있으면 한 줄씩 나눠 표에 넣는다.
+      var flatModels = [];
+      t.models.forEach(function (entry) {
+        String(entry).split(",").forEach(function (part) {
+          var m = part.trim();
+          if (m && flatModels.indexOf(m) === -1) flatModels.push(m);
+        });
+      });
+      setModelRows(flatModels);
       applyModelsForProvider(false);
       autoMaxTokens();
     }
